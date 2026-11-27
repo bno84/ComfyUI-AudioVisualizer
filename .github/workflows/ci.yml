@@ -65,7 +65,7 @@ jobs:
         include:
           - os: windows-latest
             runtime: {python: "3.12", av: ">=17.0.0"}
-          - os: macos-14
+          - os: macos-15
             runtime: {python: "3.12", av: ">=17.0.0"}
     steps:
       - uses: actions/checkout@v7
@@ -82,7 +82,18 @@ jobs:
         if: runner.os == 'macOS'
         run: python -m pip install torch
       - name: Torch rendering, fixture parity and encoder tests
-        run: python -m unittest discover -s tests -v
+        shell: bash
+        run: |
+          status=0
+          python -m unittest discover -s tests -v > render-tests.log 2>&1 || status=$?
+          cat render-tests.log
+          while IFS= read -r line; do
+            case "$line" in
+              Linux/*|Darwin/*|Windows/*) echo "::notice title=Frozen FFmpeg parity::$line" ;;
+              ERROR:*|FAIL:*|*[Ee]rror:*) echo "::error title=Render tests::$line" ;;
+            esac
+          done < render-tests.log
+          exit "$status"
 
   comfyui:
     timeout-minutes: 5

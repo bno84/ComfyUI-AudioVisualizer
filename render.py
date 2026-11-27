@@ -24,6 +24,7 @@ DEFAULT_FADE_OUT = 2.5
 CONTAINERS = ("mp4", "webm")
 CODECS = ("h265", "h264", "vp9")
 AUDIO_CODECS = ("flac", "opus", "aac")
+DEFAULT_CRF = {"h265": 18, "h264": 22, "vp9": 20}
 COLOR = re.compile(r"(?:0x|#)[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
 VIDEO_ENCODERS = {"h264": "libx264", "h265": "libx265", "vp9": "libvpx-vp9"}
 AUDIO_ENCODERS = {"flac": "flac", "aac": "aac", "opus": "libopus"}
