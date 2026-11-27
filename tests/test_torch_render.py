@@ -1,4 +1,5 @@
 """Compare torch frames to frozen x86 FFmpeg reference data."""
+import hashlib
 import importlib
 import json
 import math
@@ -18,6 +19,7 @@ R = importlib.import_module(package.__name__ + ".render")
 T = R.torch_render
 
 WIDTH, HEIGHT, BAND, GAP = 640, 360, 126, 13
+TESTS = Path(__file__).parent
 
 
 def audio():
@@ -34,43 +36,73 @@ class TorchRenderTest(unittest.TestCase):
         torch.set_num_threads(min(4, threads))
         cls.addClassCleanup(torch.set_num_threads, threads)
         cls.device = torch.device("cpu")
-        cls.reference = np.load(Path(__file__).with_name("render-reference.npz"), allow_pickle=False)
+        cls.reference = np.load(TESTS / "render-reference.npz", allow_pickle=False)
         cls.addClassCleanup(cls.reference.close)
 
     def test_frozen_ffmpeg_frames(self):
-        data = audio()
+        meta = json.loads((TESTS / "render-reference.json").read_text())
+        self.check_cases(meta["cases"], audio(), self.reference)
+
+    def test_frozen_ffmpeg_frames_with_real_audio(self):
+        meta = json.loads((TESTS / "render-reference.json").read_text())
+        info = meta["real_audio"]
+        clip = TESTS / info["file"]
+        self.assertEqual(hashlib.sha256(clip.read_bytes()).hexdigest(), info["sha256"])
+        with av.open(clip) as source:
+            stream = source.streams.audio[0]
+            self.assertEqual(stream.sample_rate, 48000)
+            self.assertEqual(stream.layout.name, "stereo")
+            chunks = []
+            for frame in source.decode(stream):
+                pcm = frame.to_ndarray()
+                self.assertEqual(pcm.dtype, np.int16)
+                chunks.append(pcm.T if frame.format.is_planar else pcm.reshape(-1, 2))
+        data = np.concatenate(chunks).astype(np.float32) / 32768
+        self.assertEqual(len(data) / 48000, info["duration"])
+        with np.load(TESTS / "fixtures" / "glitch-electronic-reference.npz", allow_pickle=False) as reference:
+            self.check_cases(meta["real_cases"], data, reference)
+
+    def check_cases(self, cases, data, reference):
         layout = av.AudioLayout("stereo")
-        meta = json.loads(Path(__file__).with_name("render-reference.json").read_text())
-        for case in meta["cases"]:
+        for case in cases:
             name, style, fps, stereo = (case[key] for key in ("name", "style", "fps", "stereo"))
             count = len(data) * fps // 48000
             band = BAND if style != "(none)" else 0
-            masks = []
             with self.subTest(case=name):
+                mask_key = name + "_mask"
+                expected_masks = reference[mask_key] if mask_key in reference else None
+                match, mask_frames = None, 0
+
+                def compare_masks(first, batch):
+                    nonlocal match, mask_frames
+                    actual = batch.cpu().numpy() > 127
+                    packed = expected_masks[first:first + len(batch)]
+                    expected = np.unpackbits(packed, axis=-1, count=actual.shape[-1])
+                    ratio = float((actual == expected).mean(axis=(1, 2)).min())
+                    match = ratio if match is None else min(match, ratio)
+                    mask_frames += len(batch)
+
                 rendered = T.render_frames(
                     self.reference["pixels"].tobytes(), WIDTH, HEIGHT, data, 48000, layout,
                     style, band, case["dot"], fps, case.get("gain", 1.3), "#9750c4",
                     case["glow"], case["trail"], case["vignette"], case["fade_in"], case["fade_out"],
-                    stereo, GAP, case["thickness"], case["bars"], self.device, count, None,
-                    on_mask=lambda _, batch: masks.extend(batch.cpu().numpy()))
+                    stereo, case.get("gap", GAP), case["thickness"], case["bars"], self.device, count, None,
+                    on_mask=compare_masks if expected_masks is not None else None)
                 mae, psnr = 0, math.inf
                 for index, planes in enumerate(rendered):
                     if index in case["indices"]:
                         for channel, plane in enumerate(planes):
-                            diff = plane.astype(np.float64) - self.reference[f"{name}_{index}_{channel}"]
+                            diff = plane.astype(np.float64) - reference[f"{name}_{index}_{channel}"]
                             mae = max(mae, float(np.abs(diff).mean()))
                             mse = float(np.square(diff).mean())
                             if mse:
                                 psnr = min(psnr, 10 * math.log10(255**2 / mse))
                 self.assertEqual(index + 1, count)
-                match, height_error = None, None
-                if masks:
-                    actual = np.stack(masks) > 127
-                    expected = np.unpackbits(self.reference[name + "_mask"], axis=-1,
-                                             count=actual.shape[-1]).astype(bool)
-                    match = float((actual == expected).mean(axis=(1, 2)).min())
-                if name + "_heights" in self.reference:
-                    expected = self.reference[name + "_heights"]
+                height_error = None
+                if expected_masks is not None:
+                    self.assertEqual(mask_frames, count)
+                if name + "_heights" in reference:
+                    expected = reference[name + "_heights"]
                     _, inner, columns, q, _ = T._band_geometry(style, WIDTH, case["dot"], case["bars"])
                     spectrum = T.Spectrum(inner, columns, q, 48000, fps, self.device)
                     power, = spectrum.analyse(data, len(expected), stereo, layout, None)

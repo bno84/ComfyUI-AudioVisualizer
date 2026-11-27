@@ -135,6 +135,8 @@ node --test tests/*.mjs
 
 Use ComfyUI's Python environment if it already provides torch. Render tests
 use torch on the CPU and real PyAV encoders. They compare masks, band heights
-and raw YUV with frozen references from the former FFmpeg renderer.
+and raw YUV with frozen references from the former FFmpeg renderer. The
+fixtures use deterministic synthetic audio and an owner-generated glitch
+electronic FLAC distributed under this repository’s MIT licence.
 CI runs the same references on Linux, Windows and Apple Silicon, with minimum
 and current PyAV coverage on Linux.

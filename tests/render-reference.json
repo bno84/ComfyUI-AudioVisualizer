@@ -170,5 +170,104 @@
       "fade_in": 0.21,
       "fade_out": 0.42
     }
+  ],
+  "real_audio": {
+    "file": "fixtures/glitch-electronic-15s.flac",
+    "duration": 15.184604166666666,
+    "sha256": "6274343fc215ecaf7112713798c35f7e2c1ff9fcfc728b3e151bd2312a80b796",
+    "sample_rate": 48000,
+    "channels": 2,
+    "bits_per_sample": 16,
+    "description": "Owner's own generated audio, distributed under the repository's MIT licence."
+  },
+  "real_cases": [
+    {
+      "name": "real-bars",
+      "style": "bars",
+      "fps": 60,
+      "stereo": false,
+      "dot": 17,
+      "bars": 64,
+      "thickness": 2,
+      "gap": 0,
+      "indices": [
+        48,
+        516,
+        744,
+        875
+      ],
+      "level": 12.286102396867609,
+      "glow": 0,
+      "trail": 0,
+      "vignette": 0,
+      "fade_in": 1.5,
+      "fade_out": 2.5
+    },
+    {
+      "name": "real-dots",
+      "style": "dots",
+      "fps": 60,
+      "stereo": false,
+      "dot": 17,
+      "bars": 64,
+      "thickness": 2,
+      "gap": 0,
+      "indices": [
+        48,
+        516,
+        744,
+        875
+      ],
+      "level": 12.707317656067682,
+      "glow": 0,
+      "trail": 0,
+      "vignette": 0,
+      "fade_in": 1.5,
+      "fade_out": 2.5
+    },
+    {
+      "name": "real-spline",
+      "style": "spline",
+      "fps": 60,
+      "stereo": false,
+      "dot": 17,
+      "bars": 64,
+      "thickness": 2,
+      "gap": 0,
+      "indices": [
+        48,
+        516,
+        744,
+        875
+      ],
+      "level": 12.286102396867609,
+      "glow": 0,
+      "trail": 0,
+      "vignette": 0,
+      "fade_in": 1.5,
+      "fade_out": 2.5
+    },
+    {
+      "name": "real-stereo-effects",
+      "style": "bars",
+      "fps": 60,
+      "stereo": true,
+      "dot": 17,
+      "bars": 64,
+      "thickness": 2,
+      "gap": 0,
+      "indices": [
+        48,
+        516,
+        744,
+        875
+      ],
+      "level": 17.37680582782647,
+      "glow": 0.65,
+      "trail": 0.86,
+      "vignette": 0,
+      "fade_in": 1.5,
+      "fade_out": 2.5
+    }
   ]
 }
