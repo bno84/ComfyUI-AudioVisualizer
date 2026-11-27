@@ -101,11 +101,11 @@ class RenderTest(unittest.TestCase):
                            **{"codec": "h264", "fps": 30, **opts})
         return path, written
 
-    def test_only_prefixed_hex_colors_are_accepted(self):
-        for color in ("#9750c4", "0x9750C4", "#9750c480", "0x9750c480"):
+    def test_only_hex_colors_are_accepted(self):
+        for color in ("#9750c4", "0x9750C4", "9750c4", "#9750c480", "0x9750c480", "9750c480"):
             with self.subTest(color=color):
                 self.render(color=color, data=tone(.05))
-        for color in ("red", "random", "9750c4", "#abc", "#9750c4zz"):
+        for color in ("red", "random", "#abc", "9750c4zz", "#9750c4zz"):
             with self.subTest(color=color), self.assertRaisesRegex(ValueError, "#RRGGBB"):
                 self.render(color=color)
 

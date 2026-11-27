@@ -43,7 +43,7 @@ class AudioVisualizer:
                 "stereo_gap": ("INT", {"default": 0, "min": 0, "max": 8192, "tooltip": "Center gap in pixels; each half needs at least 128 pixels."}),
                 "dot_spacing": ("INT", {"default": 17, "min": 4, "max": 64, "display": "slider",
                                         "tooltip": "Distance between LED dots in pixels; also scales their diameter"}),
-                "color": ("COLOR", {"default": "#9750c4", "tooltip": "Spectrum color in #RRGGBB or 0xRRGGBB format, with optional trailing alpha digits."}),
+                "color": ("COLOR", {"default": "#9750c4", "tooltip": "Spectrum color in #RRGGBB, 0xRRGGBB or RRGGBB format, with optional trailing alpha digits."}),
                 "band_height": ("FLOAT", {"default": R.DEFAULT_BAND, "min": R.BAND_RANGE[0], "max": R.BAND_RANGE[1],
                                           "step": 0.01, "display": "slider",
                                           "tooltip": "height of the spectrum band as a fraction of the video height"}),

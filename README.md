@@ -43,7 +43,7 @@ such as Dragon Player, show the title; VLC does not.
 
 - **Visualization:** (none) (still image + audio only), bars, dots, or spline, color, band height, gain, glow, and trails.
   Spectrum controls hide in (none) mode. Dot spacing appears in dots mode.
-  Use hexadecimal colors in `#RRGGBB` or `0xRRGGBB` format, optionally followed by two alpha digits.
+  Use hexadecimal colors in `#RRGGBB`, `0xRRGGBB` or `RRGGBB` format, optionally followed by two alpha digits.
 - **Band height:** the spectrum band's share of the video height, 0.1–0.9
   (default 0.35).
 - **Gain:** the height of the loudest moment. The audio is measured before

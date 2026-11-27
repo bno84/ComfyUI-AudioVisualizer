@@ -25,7 +25,7 @@ CONTAINERS = ("mp4", "webm")
 CODECS = ("h265", "h264", "vp9")
 AUDIO_CODECS = ("flac", "opus", "aac")
 DEFAULT_CRF = {"h265": 18, "h264": 22, "vp9": 20}
-COLOR = re.compile(r"(?:0x|#)[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
+COLOR = re.compile(r"(?:0x|#)?[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
 VIDEO_ENCODERS = {"h264": "libx264", "h265": "libx265", "vp9": "libvpx-vp9"}
 AUDIO_ENCODERS = {"flac": "flac", "aac": "aac", "opus": "libopus"}
 CHUNK_SAMPLES = 1024
@@ -148,7 +148,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
             if available < 2 * bar_count + 2:
                 raise ValueError(f"bar_count {bar_count} needs at least {2*bar_count+2} pixels per spectrum")
         if not COLOR.fullmatch(color):
-            raise ValueError(f"color {color!r}: use #RRGGBB or 0xRRGGBB, optionally followed by two alpha digits")
+            raise ValueError(f"color {color!r}: use #RRGGBB, 0xRRGGBB or RRGGBB, optionally followed by two alpha digits")
         band_h = 2 * round(height * band_height / 2)
         if not BAND_RANGE[0] <= band_height <= BAND_RANGE[1]:
             raise ValueError(f"band_height {band_height}: use {BAND_RANGE[0]} to {BAND_RANGE[1]} of the video height")
