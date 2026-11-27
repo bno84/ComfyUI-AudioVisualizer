@@ -94,6 +94,9 @@ jobs:
           pip install -r comfyui/requirements.txt
           pip install -r pack/requirements.txt
           cp -r pack comfyui/custom_nodes/ComfyUI-AudioVisualizer
+      - name: Torch renderer parity on CPU
+        working-directory: pack
+        run: python -m unittest discover -s tests -p test_torch_render.py -v
       - name: Start ComfyUI and check the pack
         run: >
           python pack/.github/scripts/comfyui_smoke.py comfyui

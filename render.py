@@ -1,4 +1,4 @@
-"""CPU FFmpeg filters and encoding through PyAV; no executable or ComfyUI imports."""
+"""Audio Visualizer rendering and encoding, independent of ComfyUI."""
 import math
 import os
 import re
@@ -35,13 +35,15 @@ SPECTRUM_FILTERS = frozenset({
 CHUNK_SAMPLES = 1024
 
 
-def check_features(codec, audio_codec, style, vignette=0, fade_in=0, fade_out=0):
+def check_features(codec, audio_codec, style, vignette=0, fade_in=0, fade_out=0, *, torch_path=False):
     """Check the library build actually used by PyAV, not an unrelated executable."""
     needed = SCENE_FILTERS | (SPECTRUM_FILTERS if style != "(none)" else set())
     if vignette:
         needed |= {"vignette"}
     if fade_in or fade_out:
         needed |= {"fade"}
+    if torch_path:
+        needed = set()
     missing = []
     encoders = []
     for name in (VIDEO_ENCODERS[codec], AUDIO_ENCODERS[audio_codec]):
@@ -127,24 +129,30 @@ class _Feed:
                     raise RuntimeError("PyAV filter graph stalled after the end of the audio") from None
 
 
+def _band_geometry(style, width, dot, bar_count):
+    even_width = width - width % 2
+    if style == "dots":
+        columns = even_width // dot
+        return 0, even_width, columns, columns * 11 // 32, 0
+    columns = bar_count if style == "bars" else 64
+    margin = MARGIN if even_width >= columns * (MARGIN + 1) else max(1, even_width // (columns * 3))
+    x = margin if style == "bars" else 0
+    inner = (even_width - x) & ~1
+    return x, inner, columns, max(1, round(columns * 12 / 64)), margin
+
+
 def _spectrum(style, width, band_h, dot, fps, level, rows=None, bar_count=64):
     """The showcqt chain up to the binary band mask: its x offset, width, filters, grid and columns.
 
     level scales the analysed audio only. showcqt clamps bar_v at 100, too little for quiet audio.
     rows overrides the mask's vertical resolution, for measuring.
     """
-    X, W, H = 0, width - width % 2, band_h
+    X, W, columns, q, margin = _band_geometry(style, width, dot, bar_count)
+    H = band_h
     if style in ("bars", "spline"):
-        # The final cell already supplies the right gap; inset only the left edge.
-        columns = bar_count if style == "bars" else 64
-        margin = MARGIN if W >= columns * (MARGIN + 1) else max(1, W // (columns * 3))
-        X, W = (0, W) if style == "spline" else (margin, W - margin)
-        W -= W % 2  # showcqt requires an even width
         grid = f"lum='if(lt(mod(X,{W}/{columns}),{W}/{columns}-{margin}),255,0)'"
-        q = max(1, round(columns * 12 / 64))
         rows = rows or H
-    else:                   # LED matrix; bands narrower than the dot spacing so a tone lights ~2-3 columns
-        columns, q = W // dot, W // dot * 11 // 32
+    else:
         rows = rows or H // dot
         # The nearest-neighbour mask fills W x H, so its cells are usually
         # slightly larger than dot. Center each LED in those same cells;
@@ -347,7 +355,7 @@ def _composition(pixels, width, height, audio, style, band_h, dot, fps, level, c
             mask_source = graph.add_buffer(template=template)
             audio_source = _MaskSource(mask_source, audio, style, width, band_h, dot, fps,
                                        level, stereo_mirror, stereo_gap, line_thickness, bar_count)
-            masks = _chain(graph, mask_source, ("lagfun", f"decay={trail}"), ("split", None))
+            masks = _chain(graph, mask_source, ("lagfun", f"decay={trail}"), *([("split", None)] if glow else []))
         else:
             audio_source = audio.source(graph)
             x, w, bands, grid, _ = _spectrum(style, width, band_h, dot, fps, level, bar_count=bar_count)
@@ -357,20 +365,26 @@ def _composition(pixels, width, height, audio, style, band_h, dot, fps, level, c
             blend = graph.add("blend", "all_mode=multiply")
             band.link_to(blend, 0, 0)
             grid.link_to(blend, 0, 1)
-            masks = _chain(graph, blend, ("lagfun", f"decay={trail}"), ("split", None))
+            masks = _chain(graph, blend, ("lagfun", f"decay={trail}"), *([("split", None)] if glow else []))
         solid = graph.add("color", f"c={color}:s={w}x{band_h}:r={fps}")
-        colors = _chain(graph, solid, ("format", "rgba"), ("split", None))
         sharp = graph.add("alphamerge")
-        colors.link_to(sharp, 0, 0)
-        masks.link_to(sharp, 0, 1)
+        if glow:
+            colors = _chain(graph, solid, ("format", "rgba"), ("split", None))
+            colors.link_to(sharp, 0, 0)
+            masks.link_to(sharp, 0, 1)
+        else:
+            _chain(graph, solid, ("format", "rgba")).link_to(sharp, 0, 0)
+            masks.link_to(sharp, 0, 1)
         sharp = _chain(graph, sharp, ("colorchannelmixer", "aa=0.9"))
-        blur = graph.add("gblur", "sigma=5")
-        masks.link_to(blur, 1, 0)
-        halo = graph.add("alphamerge")
-        colors.link_to(halo, 1, 0)
-        blur.link_to(halo, 0, 1)
-        halo = _chain(graph, halo, ("colorchannelmixer", f"aa={glow}"))
-        for layer in (halo, sharp):
+        layers = [sharp]
+        if glow:
+            blur = graph.add("gblur", "sigma=5")
+            masks.link_to(blur, 1, 0)
+            halo = graph.add("alphamerge")
+            colors.link_to(halo, 1, 0)
+            blur.link_to(halo, 0, 1)
+            layers.insert(0, _chain(graph, halo, ("colorchannelmixer", f"aa={glow}")))
+        for layer in layers:
             overlay = graph.add("overlay", f"x={x}:y={height-band_h-BOTTOM_MARGIN}:shortest=1:format=rgb")
             scene.link_to(overlay, 0, 0)
             layer.link_to(overlay, 0, 1)
@@ -393,10 +407,11 @@ def _streams(container, width, height, fps, codec, quality, audio_codec, bitrate
     video = container.add_stream(VIDEO_ENCODERS[codec], rate=fps)
     video.width, video.height, video.pix_fmt = width, height, "yuv420p"
     video.codec_context.gop_size = fps * 10
-    video.options = {"preset": "slow", "crf": str(quality), "forced-idr": "1"}
+    video.options = {"preset": "veryfast" if codec == "h264" else "slow",
+                     "crf": str(quality), "forced-idr": "1"}
     if codec == "vp9":
         video.bit_rate = 0
-        video.options = {"deadline": "good", "cpu-used": "1", "crf": str(quality)}
+        video.options = {"deadline": "good", "cpu-used": "2", "row-mt": "1", "crf": str(quality)}
         if quality == 0:
             video.options["lossless"] = "1"
     if codec == "h265":
@@ -416,12 +431,79 @@ def _streams(container, width, height, fps, codec, quality, audio_codec, bitrate
     return video, sound
 
 
+def _video_frame(planes, width, height):
+    frame = av.VideoFrame(width, height, "yuv420p")
+    for destination, data in zip(frame.planes, planes):
+        padded = np.frombuffer(destination, dtype=np.uint8).reshape(destination.height, destination.line_size)
+        padded[:, :destination.width] = data
+    return frame
+
+
+def _torch_frames(pixels, width, height, audio, style, band_h, dot, fps, gain, color,
+                  glow, trail, vignette, fade_in, fade_out, stereo, gap, thickness, bar_count,
+                  device, frames, progress, *, on_mask=None):
+    import torch
+    from . import torch_render as T
+
+    device = torch.device(device)
+    duration = len(audio) / audio.rate
+    fades = T._fade_factors(frames, fps, duration, fade_in, fade_out)
+    repeated_after = None
+    x, inner = 0, width
+    if style == "(none)":
+        glow = trail = 0
+
+        def masks(first, last):
+            return None
+    else:
+        part_width = (width - gap) // 2 if stereo else width
+        x, inner, columns, q, margin = _band_geometry(style, part_width, dot, bar_count)
+        spectrum = T.Spectrum(inner, max(1, columns), q, audio.rate, fps, device)
+        # The reference emits an EOF spectrum at or after the end of the clip.
+        # Normalization sees that spectrum, while framesync holds the last
+        # on-time mask until the video ends.
+        lookahead = spectrum.size // 2
+        regular = min(frames, max(0, ((len(audio) - lookahead + 1) * fps + audio.rate - 1) // audio.rate))
+        analysed = min(frames, regular + 1)
+        power = spectrum.analyse(audio.data, analysed, stereo, av.AudioLayout(audio.layout), progress)
+        level = min(spectrum.full_scale(part, MEASURE_H) for part in power) * gain ** 1.5
+        if progress:
+            progress(frames, frames)
+        repeated_after = regular
+        band = T.Band(style, part_width if stereo else (width if style == "spline" else inner),
+                      band_h, x if stereo else 0, inner, columns, dot, thickness, margin, device)
+
+        def masks(first, last):
+            if not regular:
+                # Before the first timestamped mask, alphamerge leaves the
+                # solid layer's own alpha in place.
+                return torch.full((last-first, band_h, inner if not stereo else width),
+                                  T._color_alpha(color), dtype=torch.uint8, device=device)
+            index = torch.arange(first, last, device=power[0].device).clamp(max=regular - 1)
+            parts = [band.mask(spectrum.heights(part[index].to(device), level, band_h, band.rows))
+                     for part in power]
+            if stereo:
+                result = torch.cat((parts[0], parts[0].new_zeros((last-first, band_h, width-2*part_width)),
+                                    parts[1].flip((-1,))), dim=-1)
+            else:
+                result = parts[0]
+            if on_mask:
+                on_mask(first, result)
+            return result
+
+        if stereo or style == "spline":
+            x, inner = 0, width
+    composition = T.Composition(pixels, width, height, band_h, BOTTOM_MARGIN, x, inner,
+                                color, glow, trail, vignette, fades, device)
+    return composition.batches(masks, frames, repeated_after)
+
+
 def render(pixels, width, height, samples, sample_rate, channels, output, *, style="bars", color="#9750c4",
            dot=17, gain=1.3, glow=0.0, trail=0.0, codec="h264", crf=-1, audio_codec="flac", audio_bitrate=192,
            start=0.0, duration=0.0, fps=60, aac_bitrate=192, h264_crf=22, h265_crf=18, metadata=None, on_frame=None,
            band_height=DEFAULT_BAND, vignette=DEFAULT_VIGNETTE,
-           fade_in=DEFAULT_FADE_IN, fade_out=DEFAULT_FADE_OUT, container="mp4", vp9_crf=20, stereo_mirror=False, stereo_gap=0, line_thickness=2.0, bar_count=64):
-    """Render MP4 or WebM using CPU library filters. Inputs remain rgb24 and interleaved f32le bytes.
+           fade_in=DEFAULT_FADE_IN, fade_out=DEFAULT_FADE_OUT, container="mp4", vp9_crf=20, stereo_mirror=False, stereo_gap=0, line_thickness=2.0, bar_count=64, device=None):
+    """Render MP4 or WebM using torch on device or the CPU library filters. Inputs remain rgb24 and interleaved f32le bytes.
 
     band_height is the band's fraction of image height (0.1 to 0.9). gain 1.0
     makes the measured loudest moment reach the top of the band; (none) skips it.
@@ -501,7 +583,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     if frames < 1:
         raise ValueError("duration is shorter than one output frame")
     fade_in, fade_out = min(fade_in, dur), min(fade_out, dur)
-    check_features(codec, audio_codec, style, vignette, fade_in, fade_out)
+    check_features(codec, audio_codec, style, vignette, fade_in, fade_out, torch_path=device is not None)
     measure_units = int(frames * MEASURE_SHARE / (1 - MEASURE_SHARE)) if style != "(none)" else 0
     total, shown = frames + measure_units, 0
 
@@ -513,13 +595,21 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
 
     if on_frame:
         on_frame(0, total)
-    # Height grows as level ** (2/3), so gain g needs g ** 1.5 times full scale.
-    analysis_width = (width-stereo_gap)//2 if stereo_mirror else width
-    analysis_audio = _channel_audio(audio) if stereo_mirror else [audio]
-    level = (min(full_scale(a, style, analysis_width, dot, fps, frames, measuring, bar_count=bar_count) for a in analysis_audio) * gain ** 1.5
-             if style != "(none)" else 1.0)
-    graph, sink, source = _composition(pixels, width, height, audio, style, band_h, dot, fps, level,
-                                        color, glow, trail, vignette, fade_in, fade_out, stereo_mirror, stereo_gap, line_thickness, bar_count)
+    if device is None:
+        # Height grows as level ** (2/3), so gain g needs g ** 1.5 times full scale.
+        analysis_width = (width-stereo_gap)//2 if stereo_mirror else width
+        analysis_audio = _channel_audio(audio) if stereo_mirror else [audio]
+        level = (min(full_scale(a, style, analysis_width, dot, fps, frames, measuring, bar_count=bar_count)
+                     for a in analysis_audio) * gain ** 1.5 if style != "(none)" else 1.0)
+        graph, sink, source = _composition(pixels, width, height, audio, style, band_h, dot, fps, level,
+                                           color, glow, trail, vignette, fade_in, fade_out, stereo_mirror,
+                                           stereo_gap, line_thickness, bar_count)
+        rendered = None
+    else:
+        source = None
+        rendered = _torch_frames(pixels, width, height, audio, style, band_h, dot, fps, gain, color,
+                                 glow, trail, vignette, fade_in, fade_out, stereo_mirror, stereo_gap,
+                                 line_thickness, bar_count, device, frames, measuring)
     # Reserve a random sibling with normal output permissions, respecting the umask.
     # mkstemp's owner-only mode would survive os.replace and break shared outputs.
     # Close the fd before PyAV opens it, including on Windows.
@@ -545,7 +635,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
                 while feed.position < len(audio) and feed.position / audio.rate < n / fps + .1:
                     feed.step()
                 try:
-                    frame = feed.read(sink)
+                    frame = feed.read(sink) if rendered is None else _video_frame(next(rendered), width, height)
                 except av.error.EOFError:
                     raise RuntimeError(f"PyAV ended after {n} of {frames} video frames") from None
                 frame.pts, frame.time_base = n, Fraction(1, fps)

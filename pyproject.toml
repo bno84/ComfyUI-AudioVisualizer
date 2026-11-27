@@ -1,6 +1,6 @@
 [project]
 name = "comfyui-audiovisualizer"
-description = "Turn a still image and audio into a spectrum visualizer video with bars, LED dots or spline graphs, using FFmpeg's libraries through PyAV."
+description = "Turn a still image and audio into a spectrum visualizer video with bars, LED dots or spline graphs, with torch rendering and PyAV encoding."
 version = "0.8.0"
 license = "MIT"
 requires-python = ">=3.10"

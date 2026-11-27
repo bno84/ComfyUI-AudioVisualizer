@@ -15,14 +15,15 @@ Insert your own image and use the mock preview to adjust the style.
 
 Then restart ComfyUI and refresh the browser. Requires ComfyUI 0.38.0 or
 newer. It uses PyAV (av>=17), already required by that ComfyUI version, and
-ComfyUI's NumPy. No GPU or separate FFmpeg executable is needed.
+ComfyUI's torch and NumPy. CPU-only installations use the PyAV filter graph.
+Both paths use PyAV’s bundled libraries and run without an FFmpeg executable.
 
 Manager installations install the pack's Python requirements automatically.
 For a manual installation, install `requirements.txt` using the same Python
 environment that runs ComfyUI. Standard PyAV wheels include FFmpeg libraries
 for Windows, macOS and Linux; system or custom builds may have different
-features. The node checks only the selected style and codecs, and names
-missing filters/encoders in its error. Installing an `ffmpeg` executable
+features. The node checks the selected encoders and the filters needed by
+the selected style on the CPU path. Missing capabilities are named in the error. Installing an `ffmpeg` executable
 does not add features to PyAV's libraries. With conda or another managed
 environment, use its package manager to manage PyAV/FFmpeg rather than
 overlaying a pip installation; codec availability depends on that build.
@@ -64,16 +65,21 @@ such as Dragon Player, show the title; VLC does not.
 - **Timing:** 30/60 FPS, start, and duration in seconds. Duration 0 uses the
   rest of the audio.
 - **Codecs:** H.264 (default, CRF 22), H.265 (CRF 18), or VP9 (CRF 20, libvpx-vp9); FLAC (default), AAC
-  (192 kbps), or Opus (192 kbps). Each codec keeps its own settings.
+  (192 kbps), or Opus (192 kbps). H.264 uses the `veryfast` preset. VP9 uses
+  the `good` deadline, `cpu-used=2`, and row multithreading. Both are software encoders.
 - **Container:** MP4 (default, FastStart) or WebM. Choose VP9 + Opus for WebM;
   other combinations are rejected before rendering. WebM writes its seek index at the front.
 
 The filename includes the style automatically, e.g.
 `video/song_visualizer_bars_00001_.mp4`. Disable `enabled` to skip rendering.
 
-All spectrum styles measure the audio through library filters before rendering.
-Quiet audio can need multiple measurement passes; (none) skips analysis.
-Rendering feeds bounded audio chunks and frames directly to the encoders,
+On a ComfyUI GPU device, torch computes the constant-Q spectrum and reuses
+it for gain measurement. Torch composites the band in bounded frame batches
+and sends 8-bit YUV 4:2:0 planes to PyAV. CPU-only installations measure and
+render with PyAV's FFmpeg filters. Quiet audio can need extra measurement
+passes on CPU. The (none) style skips spectrum analysis.
+
+Both paths feed bounded audio chunks and frames directly to the encoders,
 without temporary raw image/audio files or a full-song image batch. The video
 is published only after encoding closes successfully; cancellation removes
 the temporary output. A hard process kill can leave a `.audio-viz-*`
@@ -129,4 +135,6 @@ node --test tests/*.mjs
 
 Render tests use real PyAV filters and encoders and block subprocess rendering.
 CI runs them on Linux with minimum and current PyAV versions, and on Windows
-with the current runtime.
+with the current runtime. Torch parity tests run on a CPU device and skip
+when torch is absent. The Linux ComfyUI job installs CPU torch and compares
+raw frames with the FFmpeg graph.

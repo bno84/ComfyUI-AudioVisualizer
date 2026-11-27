@@ -2,8 +2,10 @@
 
 This is the standalone ComfyUI Audio Visualizer pack. Keep the registered
 node identifier `AudioVisualizer` stable and migrate saved widget values
-when changing input names or order. The renderer uses CPU FFmpeg libraries through PyAV, not GPU
-inference or an FFmpeg executable. Do not add PyTorch or NumPy pins; ComfyUI provides them.
+when changing input names or order. ComfyUI selects the torch device. The
+renderer uses torch for spectrum analysis and composition on a GPU, and
+PyAV's FFmpeg filter graph on CPU-only installations. PyAV encodes and muxes
+both paths. Do not add PyTorch or NumPy pins; ComfyUI provides them.
 
 Use the bno84 Git identity and signed conventional commits. Commit bodies
 explain the change, then `### Why` and relevant `### Testing` notes.

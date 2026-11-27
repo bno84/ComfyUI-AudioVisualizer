@@ -103,7 +103,7 @@ class AudioVisualizer:
     FUNCTION = "run"
     CATEGORY = CATEGORY
     DESCRIPTION = ("🎵 Still image + audio → 30 or 60 fps MP4 or WebM with a constant-Q spectrum band along the bottom, "
-                   "rendered by PyAV using CPU FFmpeg filters. Saves to the output folder with the workflow embedded.")
+                   "rendered on the GPU when available and encoded by PyAV. Saves to the output folder with the workflow embedded.")
 
     def check_lazy_status(self, enabled, **inputs):
         # An unconnected optional image is absent, not None; asking for it would be an error.
@@ -149,13 +149,15 @@ class AudioVisualizer:
             bar.update_absolute(written, total)
 
         path = os.path.join(folder, file)
+        device = mm.get_torch_device()
         R.render(pixels, width, height, samples, audio["sample_rate"], waveform.shape[0], path,
                  style=style, color=color, dot=dot_spacing if dot is None else dot, gain=gain, glow=glow, trail=trail, codec=codec or video_codec, crf=crf,
                  audio_codec=audio_codec, audio_bitrate=opus_bitrate if audio_bitrate is None else audio_bitrate,
                  start=start, duration=duration,
                  fps=fps, aac_bitrate=aac_bitrate, h264_crf=h264_crf, h265_crf=h265_crf, metadata=metadata, on_frame=on_frame,
                  band_height=band_height, vignette=vignette, fade_in=fade_in, fade_out=fade_out,
-                 container=container, vp9_crf=vp9_crf, stereo_mirror=stereo_mirror, stereo_gap=stereo_gap, line_thickness=line_thickness, bar_count=bar_count)
+                 container=container, vp9_crf=vp9_crf, stereo_mirror=stereo_mirror, stereo_gap=stereo_gap, line_thickness=line_thickness, bar_count=bar_count,
+                 device=device if device.type != "cpu" else None)
         return {"ui": {"images": [{"filename": file, "subfolder": subfolder, "type": "output"}], "animated": (True,)},
                 "result": (InputImpl.VideoFromFile(path),)}
 
