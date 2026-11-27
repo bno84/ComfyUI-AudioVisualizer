@@ -3,6 +3,7 @@
 The former FFmpeg renderer defines the numerical conventions here.
 Only reduced spectra and a bounded batch of image bands are kept on device.
 """
+from concurrent.futures import ThreadPoolExecutor
 import math
 
 import numpy as np
@@ -526,8 +527,32 @@ class Composition:
             self.previous = previous
             return planes
 
-        for _, _, planes in _batches(frames, size, self.device, compose):
-            yield from zip(*planes)
+        batches = _batches(frames, size, self.device, compose)
+        if self.device.type != "cuda":
+            for _, _, planes in batches:
+                yield from zip(*planes)
+            return
+
+        # Overlap the next batch's GPU work with PyAV encoding on the caller.
+        # Keep only one batch queued and join the worker on cancellation.
+        stream = torch.cuda.current_stream(self.device)
+
+        def next_batch():
+            with torch.cuda.stream(stream):
+                return next(batches, None)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = executor.submit(next_batch)
+            try:
+                while (batch := pending.result()) is not None:
+                    _, last, planes = batch
+                    if last < frames:
+                        pending = executor.submit(next_batch)
+                    yield from zip(*planes)
+                    if last == frames:
+                        break
+            finally:
+                pending.cancel()
 
 
 def render_frames(pixels, width, height, audio, rate, layout, style, band_h, dot, fps, gain, color,

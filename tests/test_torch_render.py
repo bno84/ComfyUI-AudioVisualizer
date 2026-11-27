@@ -75,7 +75,7 @@ class TorchRenderTest(unittest.TestCase):
                     spectrum = T.Spectrum(inner, columns, q, 48000, fps, self.device)
                     power, = spectrum.analyse(data, len(expected), stereo, layout, None)
                     rows = BAND // case["dot"] if style == "dots" else BAND
-                    actual = spectrum.heights(power, case["level"], BAND, rows).numpy()
+                    actual = spectrum.heights(power, case["level"], BAND, rows).cpu().numpy()
                     height_error = int(np.abs(actual - expected).max())
                 print(f"\n{platform.system()}/{platform.machine()} {name}: "
                       f"mask={match} height={height_error} MAE={mae:.5f} PSNR={psnr:.3f}", flush=True)
@@ -119,6 +119,19 @@ class TorchRenderTest(unittest.TestCase):
         for a, b in zip(cached, uncached, strict=True):
             for p, q in zip(a, b, strict=True):
                 np.testing.assert_array_equal(p, q)
+
+    def test_cpu_allocator_error_reduces_the_batch(self):
+        attempts = []
+
+        def allocate(first, last):
+            attempts.append((first, last))
+            if last - first > 2:
+                raise RuntimeError("DefaultCPUAllocator: can't allocate memory")
+            return last - first
+
+        result = list(T._batches(5, 4, self.device, allocate))
+        self.assertEqual(attempts, [(0, 4), (0, 2), (2, 4), (4, 5)])
+        self.assertEqual(result, [(0, 2, 2), (2, 4, 2), (4, 5, 1)])
 
     def test_cpu_retry_on_renderer_setup_and_mid_iteration(self):
         data = audio()
