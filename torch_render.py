@@ -4,6 +4,7 @@ The CPU filter graph is the reference for the numerical conventions here.
 Only reduced spectra and a bounded batch of image bands are kept on device.
 """
 import math
+import platform
 
 import numpy as np
 import torch
@@ -56,7 +57,7 @@ class Spectrum:
                        & (frequency[part, None] <= rate / 2))
             self.kernels.append((lo, hi, torch.as_tensor(window.T.copy(), device=device, dtype=torch.float32)))
         self.stencil = torch.arange(self.size, device=device) - self.size // 2
-        self.horizontal = _area_weights(width, columns, device)
+        self.horizontal = _area_weights(width, columns, 14, device)
         self.vertical = {}
 
     def analyse(self, audio, frames, mirrored, layout, progress):
@@ -106,25 +107,35 @@ class Spectrum:
         scaled = power * float(f"{level:.6g}") ** 2
         height_fraction = scaled.pow(1 / 3)
         brightness = (scaled * 512).clamp(max=1).pow(1 / 3)
-        indices, weights = self.horizontal
+        indices, weights, _ = self.horizontal
         height_fraction = height_fraction[:, indices]
         brightness = brightness[:, indices]
         low = torch.zeros_like(height_fraction[..., 0], dtype=torch.long)
         high = torch.full_like(low, rows)
         if (height, rows) not in self.vertical:
-            self.vertical[height, rows] = _area_weights(height, rows, self.device)
-        vertical_indices, vertical_weights = self.vertical[height, rows]
+            self.vertical[height, rows] = _area_weights(height, rows, 12, self.device)
+        vertical_indices, vertical_weights, taps = self.vertical[height, rows]
         for _ in range(rows.bit_length()):
             mid = (low + high) // 2
-            source_rows = vertical_indices[mid.clamp(max=rows-1)]
+            row = mid.clamp(max=rows-1)
+            source_rows = vertical_indices[row]
             threshold = (height - source_rows).float() * (1 / height)
             intensity = ((height_fraction.unsqueeze(-2) - threshold.unsqueeze(-1)).clamp(min=0)
                          / (height_fraction.unsqueeze(-2) + .0001))
             limited = (intensity * brightness.unsqueeze(-2) * 219).round()
-            gray = (limited * (255 / 219)).round()
-            reduced = (gray * weights.unsqueeze(-2)).sum(-1)
-            reduced = (reduced * vertical_weights[mid.clamp(max=rows-1)]).sum(-1).round()
-            lit = (reduced > 127) & (mid < rows)
+            gray = (limited * (255 / 219)).round().to(torch.int32)
+            # The area scaler retains seven fractional bits in its
+            # horizontal intermediate and twelve bits in the vertical weights.
+            reduced = (gray * weights.unsqueeze(-2)).sum(-1, dtype=torch.int32) >> 7
+            vertical = reduced * vertical_weights[row]
+            pixel = (vertical.sum(-1, dtype=torch.int32) + (1 << 18)) >> 19
+            if taps > 1 and _X86_SCALER:
+                # The x86 fast vertical filter rounds each contribution.
+                # The last two rows take the scalar path to keep tail writes
+                # inside the image allocation.
+                fast = ((vertical >> 16).sum(-1, dtype=torch.int32) + (taps + 1)//2 + 3) >> 3
+                pixel = torch.where(row < rows - 2, fast, pixel)
+            lit = (pixel > 127) & (mid < rows)
             high = torch.where(lit, mid, high)
             low = torch.where(lit, low, torch.minimum(high, mid + 1))
         return rows - low
@@ -145,19 +156,29 @@ class Spectrum:
         return 1.0
 
 
-def _area_weights(source, target, device):
+_X86_SCALER = platform.machine().lower() in ("amd64", "x86_64")
+
+
+def _area_weights(source, target, bits, device):
     step = source / target
+    increment = ((source << 16) + target // 2) // target
+    centers = (np.arange(target) + .5) * increment / 65536 - .5
     if step < 1:
-        centers = (np.arange(target) + .5) * step - .5
         index = np.floor(centers).astype(int)[:, None] + np.arange(2)
         weights = 1 - abs(centers[:, None] - index)
     else:
-        start = np.arange(target) * step
-        index = np.floor(start).astype(int)[:, None] + np.arange(math.ceil(step) + 1)
-        overlap = np.minimum(start[:, None] + step, index + 1) - np.maximum(start[:, None], index)
-        weights = np.maximum(0, overlap) / step
+        start = centers - step / 2
+        end = centers + step / 2
+        index = np.floor(start + .5).astype(int)[:, None] + np.arange(math.ceil(step) + 2)
+        weights = (np.minimum(end[:, None], index + .5) - np.maximum(start[:, None], index - .5)).clip(0)
+        weights /= weights.sum(axis=1, keepdims=True)
+    # Carry quantization error between neighbouring taps so each row
+    # remains normalized in the scaler's integer representation.
+    cumulative = np.floor(weights.cumsum(axis=1) * (1 << bits) + .5)
+    weights = np.diff(cumulative, axis=1, prepend=0).astype(np.int32)
+    taps = int((weights != 0).sum(axis=1).max())
     return (torch.as_tensor(index.clip(0, source - 1), device=device),
-            torch.as_tensor(weights, dtype=torch.float32, device=device))
+            torch.as_tensor(weights, device=device), taps)
 
 
 def _batches(count, size, device, fn):
