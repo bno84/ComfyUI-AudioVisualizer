@@ -43,7 +43,7 @@ class AudioVisualizer:
                 "stereo_gap": ("INT", {"default": 0, "min": 0, "max": 8192, "tooltip": "Center gap in pixels; each half needs at least 128 pixels."}),
                 "dot_spacing": ("INT", {"default": 17, "min": 4, "max": 64, "display": "slider",
                                         "tooltip": "Distance between LED dots in pixels; also scales their diameter"}),
-                "color": ("COLOR", {"default": "#9750c4", "tooltip": "bar color (#RRGGBB)"}),
+                "color": ("COLOR", {"default": "#9750c4", "tooltip": "Spectrum color in #RRGGBB or 0xRRGGBB format, with optional trailing alpha digits."}),
                 "band_height": ("FLOAT", {"default": R.DEFAULT_BAND, "min": R.BAND_RANGE[0], "max": R.BAND_RANGE[1],
                                           "step": 0.01, "display": "slider",
                                           "tooltip": "height of the spectrum band as a fraction of the video height"}),
@@ -103,7 +103,7 @@ class AudioVisualizer:
     FUNCTION = "run"
     CATEGORY = CATEGORY
     DESCRIPTION = ("🎵 Still image + audio → 30 or 60 fps MP4 or WebM with a constant-Q spectrum band along the bottom, "
-                   "rendered on the GPU when available and encoded by PyAV. Saves to the output folder with the workflow embedded.")
+                   "rendered with torch on CUDA/ROCm or CPU and encoded by PyAV. Saves to the output folder with the workflow embedded.")
 
     def check_lazy_status(self, enabled, **inputs):
         # An unconnected optional image is absent, not None; asking for it would be an error.
@@ -157,7 +157,7 @@ class AudioVisualizer:
                  fps=fps, aac_bitrate=aac_bitrate, h264_crf=h264_crf, h265_crf=h265_crf, metadata=metadata, on_frame=on_frame,
                  band_height=band_height, vignette=vignette, fade_in=fade_in, fade_out=fade_out,
                  container=container, vp9_crf=vp9_crf, stereo_mirror=stereo_mirror, stereo_gap=stereo_gap, line_thickness=line_thickness, bar_count=bar_count,
-                 device=device if device.type != "cpu" else None)
+                 device=device if device.type == "cuda" else "cpu")
         return {"ui": {"images": [{"filename": file, "subfolder": subfolder, "type": "output"}], "animated": (True,)},
                 "result": (InputImpl.VideoFromFile(path),)}
 

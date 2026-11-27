@@ -1,14 +1,53 @@
 """Torch implementation of the visualizer's constant-Q analysis and rasterizer.
 
-The CPU filter graph is the reference for the numerical conventions here.
+The former FFmpeg renderer defines the numerical conventions here.
 Only reduced spectra and a bounded batch of image bands are kept on device.
 """
 import math
-import platform
 
 import numpy as np
 import torch
 import torch.nn.functional as F
+
+
+MEASURE_H = 512
+MARGIN = 6
+BOTTOM_MARGIN = 3
+SPECTRUM_CACHE_BYTES = 128 * 1024**2
+WORKING_BYTES = 256 * 1024**2
+OOM_ERRORS = (getattr(torch, "OutOfMemoryError", MemoryError),
+              getattr(torch.cuda, "OutOfMemoryError", MemoryError), MemoryError)
+
+
+def _is_oom(error):
+    message = str(error).lower()
+    return (isinstance(error, OOM_ERRORS) or "defaultcpuallocator: can't allocate memory" in message
+            or "cuda out of memory" in message or "hip out of memory" in message)
+
+
+def is_backend_error(error):
+    message = str(error).lower()
+    return (_is_oom(error) or isinstance(error, NotImplementedError)
+            or message.startswith(("cuda error:", "hip error:", "cufft error:", "hipfft error:",
+                                   "cublas error:", "hipblas error:", "rocblas error:"))
+            or ("cuda" in message and ("not implemented for" in message or "could not run 'aten::" in message))
+            or "no kernel image is available" in message or "cublas_status_not_supported" in message)
+
+
+def _batch_size(bytes_per_frame, preferred):
+    return max(1, min(preferred, WORKING_BYTES // max(1, bytes_per_frame)))
+
+
+def _band_geometry(style, width, dot, bar_count):
+    even_width = width - width % 2
+    if style == "dots":
+        columns = even_width // dot
+        return 0, even_width, columns, columns * 11 // 32, 0
+    columns = bar_count if style == "bars" else 64
+    margin = MARGIN if even_width >= columns * (MARGIN + 1) else max(1, even_width // (columns * 3))
+    x = margin if style == "bars" else 0
+    inner = (even_width - x) & ~1
+    return x, inner, columns, max(1, round(columns * 12 / 64)), margin
 
 
 def _downmix(data, layout, mirrored):
@@ -25,7 +64,7 @@ def _downmix(data, layout, mirrored):
         "BC": (.5, .5), "LFE": (0, 0),
     }
     matrix = data.new_tensor([weights[channel.name] for channel in layout.channels])
-    return data @ matrix
+    return (data.double() @ matrix.double()).float()
 
 
 class Spectrum:
@@ -55,22 +94,28 @@ class Spectrum:
             window *= (1 - 2 * (bins % 2)) / self.size
             window *= ((bins >= left[part, None]) & (bins <= right[part, None])
                        & (frequency[part, None] <= rate / 2))
-            self.kernels.append((lo, hi, torch.as_tensor(window.T.copy(), device=device, dtype=torch.float32)))
+            kernel = torch.as_tensor(window.T.copy(), device=device, dtype=torch.float32)
+            self.kernels.append((lo, hi, kernel.to(torch.complex64)))
         self.stencil = torch.arange(self.size, device=device) - self.size // 2
         self.horizontal = _area_weights(width, columns, 14, device)
         self.vertical = {}
+        self.analysis_batch = _batch_size(self.size * 128 + n * 96, 64)
+
+    def power_batches(self, audio, frames, mirrored, layout):
+        return _batches(frames, self.analysis_batch, self.device,
+                        lambda first, last: self._power(audio, first, last, mirrored, layout))
 
     def analyse(self, audio, frames, mirrored, layout, progress):
         shape = (2 if mirrored else 1, frames, self.width)
-        # Keep ordinary songs on device. Very long or wide videos can
-        # reuse the same spectrum from host memory without rerunning the FFT.
-        cache_device = self.device if math.prod(shape) * 4 <= 128 * 1024**2 else "cpu"
+        if math.prod(shape) * 4 > SPECTRUM_CACHE_BYTES:
+            return None
         try:
-            cache = torch.empty(shape, device=cache_device, dtype=torch.float32)
-        except torch.OutOfMemoryError:
-            cache = torch.empty(shape, device="cpu", dtype=torch.float32)
-        for first, last, power in _batches(frames, 64, self.device,
-                                           lambda a, b: self._power(audio, a, b, mirrored, layout)):
+            cache = torch.empty(shape, device=self.device, dtype=torch.float32)
+        except (RuntimeError, MemoryError) as error:
+            if not _is_oom(error):
+                raise
+            return None
+        for first, last, power in self.power_batches(audio, frames, mirrored, layout):
             cache[:, first:last].copy_(power.transpose(0, 1))
             if progress:
                 progress(last, frames)
@@ -91,10 +136,12 @@ class Spectrum:
         flipped = fft.roll(-1, dims=-1).flip((-1,)).conj()
         # The negative counterpart for DC is the zero padding at bin N.
         flipped[..., 0] = 0
-        packed = torch.stack((fft + flipped, fft - flipped))
-        packed = torch.view_as_real(packed).permute(1, 0, 3, 2).contiguous()
+        # Complex GEMM keeps the real and imaginary components together and
+        # is unaffected by torch's float32-only matmul precision setting.
+        packed = torch.stack((fft + flipped, fft - flipped), dim=1)
         result = torch.cat([packed[..., lo:hi] @ kernel for lo, hi, kernel in self.kernels], dim=-1)
-        power = result.square().sum(2).reshape(last-first, 2, self.width, self.oversample).mean(-1)
+        power = torch.view_as_real(result).square().sum(-1)
+        power = power.reshape(last-first, 2, self.width, self.oversample).mean(-1)
         return power if mirrored else power.mean(1, keepdim=True)
 
     def heights(self, power, level, height, rows):
@@ -129,7 +176,7 @@ class Spectrum:
             reduced = (gray * weights.unsqueeze(-2)).sum(-1, dtype=torch.int32) >> 7
             vertical = reduced * vertical_weights[row]
             pixel = (vertical.sum(-1, dtype=torch.int32) + (1 << 18)) >> 19
-            if taps > 1 and _X86_SCALER:
+            if taps > 1:
                 # The x86 fast vertical filter rounds each contribution.
                 # The last two rows take the scalar path to keep tail writes
                 # inside the image allocation.
@@ -140,13 +187,32 @@ class Spectrum:
             low = torch.where(lit, low, torch.minimum(high, mid + 1))
         return rows - low
 
-    def full_scale(self, power, height):
-        level = 4.0
-        for _ in range(8):
-            def measure(first, last):
-                return self.heights(power[first:last].to(self.device), level, height, height).max()
+    def height_batch(self, height, rows):
+        indices, _, _ = self.horizontal
+        key = (height, rows)
+        if key not in self.vertical:
+            self.vertical[key] = _area_weights(height, rows, 12, self.device)
+        vertical_indices, _, _ = self.vertical[key]
+        return _batch_size(indices.numel() * vertical_indices.shape[-1] * 32, 64)
 
-            peak = max(value.item() for _, _, value in _batches(len(power), 64, self.device, measure)) / height
+    def full_scale(self, power, height, *, batches=None):
+        level = 4.0
+        size = self.height_batch(height, height)
+        for _ in range(8):
+            if batches is None:
+                def measure(first, last):
+                    return self.heights(power[first:last], level, height, height).max()
+
+                peak = max(value.item() for _, _, value in _batches(len(power), size, self.device, measure))
+            else:
+                peak = 0
+                for batch in batches():
+                    def measure(first, last):
+                        return self.heights(batch[first:last], level, height, height).max()
+
+                    for _, _, value in _batches(len(batch), size, self.device, measure):
+                        peak = max(peak, value.item())
+            peak /= height
             if peak >= 1:
                 level /= 8
             elif peak < .2:
@@ -154,9 +220,6 @@ class Spectrum:
             else:
                 return level * peak ** -1.5
         return 1.0
-
-
-_X86_SCALER = platform.machine().lower() in ("amd64", "x86_64")
 
 
 def _area_weights(source, target, bits, device):
@@ -187,8 +250,8 @@ def _batches(count, size, device, fn):
         last = min(first + size, count)
         try:
             result = fn(first, last)
-        except torch.OutOfMemoryError:
-            if size == 1:
+        except (RuntimeError, MemoryError) as error:
+            if size == 1 or not _is_oom(error):
                 raise
         else:
             yield first, last, result
@@ -203,7 +266,7 @@ def _batches(count, size, device, fn):
 def _spline(values, width, height, thickness):
     thickness = min(thickness, height - 2, width - 2)
     radius = thickness / 2 + .5
-    values = values.to(_geometry_dtype(values.device))
+    values = values.double()
     delta = values.diff(dim=-1)
     left, right = delta[:, :-1], delta[:, 1:]
     slopes = torch.cat((delta[:, :1],
@@ -225,8 +288,19 @@ def _spline(values, width, height, thickness):
     px = x0.floor().long()[:, None] + torch.arange(-reach, reach + 2, device=x.device)
     # The segment's vertical travel accounts for steep portions of the line.
     span = math.ceil(dy.abs().max().item())
-    py = torch.minimum(y0, y[:, 1:]).floor().long()[..., None] + torch.arange(
-        -reach, reach + span + 2, device=x.device)
+    columns = 2 * reach + 2
+    segments = _batch_size(len(values) * columns * (columns + span) * 64, len(x0))
+    result = torch.zeros((len(values), height*width), dtype=torch.float32, device=x.device)
+    for first in range(0, len(x0), segments):
+        part = slice(first, first + segments)
+        _spline_segments(result, x0[part], y0[:, part], y[:, 1:][:, part],
+                         dx[part], dy[:, part], px[part], width, height, reach, span, radius)
+    return (result.reshape(-1, height, width) * 255).byte()
+
+
+def _spline_segments(result, x0, y0, y1, dx, dy, px, width, height, reach, span, radius):
+    py = torch.minimum(y0, y1).floor().long()[..., None] + torch.arange(
+        -reach, reach + span + 2, device=x0.device)
     xx = px[None, :, None, :] - x0[None, :, None, None]
     yy = py[..., None] - y0[..., None, None]
     dx, dy = dx[None, :, None, None], dy[..., None, None]
@@ -234,9 +308,7 @@ def _spline(values, width, height, thickness):
     coverage = (radius - torch.hypot(xx - fraction*dx, yy - fraction*dy)).clamp(0, 1)
     valid = ((px >= 0) & (px < width))[None, :, None, :] & ((py >= 0) & (py < height))[..., None]
     index = py.clamp(0, height-1)[..., None] * width + px.clamp(0, width-1)[None, :, None, :]
-    result = torch.zeros((len(values), height*width), dtype=torch.float32, device=x.device)
     result.scatter_reduce_(1, index.flatten(1), (coverage.float()*valid).flatten(1), reduce="amax")
-    return (result.reshape(-1, height, width) * 255).byte()
 
 
 def _nearest(source, target, device):
@@ -252,17 +324,19 @@ class Band:
         self.style, self.width, self.height = style, width, height
         self.x, self.inner, self.thickness = x, inner, thickness
         self.rows = height // dot if style == "dots" else height
+        if style == "spline":
+            return
         self.x_index = _nearest(max(1, columns), inner, device)
         self.y_index = _nearest(self.rows, height, device)
-        dtype = _geometry_dtype(device)
+        dtype = torch.float64
         px = torch.arange(inner, device=device, dtype=dtype)
-        py = torch.arange(height, device=device, dtype=dtype)
         if style == "bars":
             self.grid = (px.remainder(inner / columns) < inner / columns - margin).byte() * 255
         elif not columns:
             # The CPU grid is empty when a dot is wider than the image.
             self.grid = torch.zeros((height, inner), device=device, dtype=torch.uint8)
         elif style == "dots":
+            py = torch.arange(height, device=device, dtype=dtype)
             dx = (((px + .5) * columns / inner).remainder(1) - .5) * inner / columns
             dy = (((py + .5) * self.rows / height).remainder(1) - .5) * height / self.rows
             self.grid = ((dot * .4 - torch.hypot(dx, dy[:, None])).clamp(0, 1) * 255).byte()
@@ -276,28 +350,30 @@ class Band:
         return F.pad(mask, (self.x, self.width - self.inner - self.x))
 
 
-def _geometry_dtype(device):
-    # MPS does not store double precision tensors.
-    return torch.float32 if torch.device(device).type == "mps" else torch.float64
-
-
 def _vignette(image, strength):
     height, width = image.shape[:2]
-    dtype = _geometry_dtype(image.device)
+    dtype = torch.float64
     y = (torch.arange(height, device=image.device, dtype=dtype) - height / 2).trunc()
     x = (torch.arange(width, device=image.device, dtype=dtype) - width / 2).trunc()
     angle = np.float32(math.pi / 2 * float(f"{strength:.12g}"))
     factor = ((angle / math.hypot(height / 2, width / 2)) * torch.hypot(x, y[:, None])).cos().pow(4).float()
     # The filter dithers once, before the still is looped. Generate the LCG
     # states in parallel by exponentiating its affine update modulo 2**32.
-    jumps = torch.arange(image.numel(), device=image.device)
-    states = torch.zeros_like(jumps)
-    multiplier, increment = 1664525, 1013904223
-    for bit in range(image.numel().bit_length()):
-        states = torch.where((jumps >> bit) & 1 != 0, (states*multiplier + increment) & 0xffffffff, states)
-        increment = (increment * (multiplier + 1)) & 0xffffffff
-        multiplier = (multiplier * multiplier) & 0xffffffff
-    return (image * factor[..., None].to(dtype) + (states.to(dtype) / 2**32).reshape(image.shape)).byte()
+    flat = image.view(-1, 3)
+    output = torch.empty_like(flat)
+    tile = WORKING_BYTES // (3 * 48)
+    for first in range(0, len(flat), tile):
+        last = min(first + tile, len(flat))
+        jumps = torch.arange(first * 3, last * 3, device=image.device)
+        states = torch.zeros_like(jumps)
+        multiplier, increment = 1664525, 1013904223
+        for bit in range((last * 3).bit_length()):
+            states = torch.where((jumps >> bit) & 1 != 0, (states*multiplier + increment) & 0xffffffff, states)
+            increment = (increment * (multiplier + 1)) & 0xffffffff
+            multiplier = (multiplier * multiplier) & 0xffffffff
+        output[first:last] = (flat[first:last] * factor.view(-1)[first:last, None].to(dtype)
+                              + states.to(dtype).view(-1, 3) / 2**32).byte()
+    return output.view_as(image)
 
 
 def _blur(mask):
@@ -326,38 +402,30 @@ def _blur(mask):
 
 
 def _hex_color(color):
-    name = color.lower().removeprefix("#").removeprefix("0x")
-    if len(name) in (6, 8) and all(c in "0123456789abcdef" for c in name):
-        return name
-    return None
+    return color.removeprefix("#").removeprefix("0x")
 
 
 def _color_alpha(color):
     digits = _hex_color(color)
-    return int(digits[6:], 16) if digits and len(digits) == 8 else 255
+    return int(digits[6:], 16) if len(digits) == 8 else 255
 
 
 def _rgb_color(color, device):
-    from PIL import ImageColor
-
-    name = color.lower()
-    if name in ("random", "bikeshed"):
-        rgb = torch.randint(256, (3,), device=device, dtype=torch.int32)
-    elif hex_color := _hex_color(color):
-        rgb = torch.tensor([int(hex_color[i:i+2], 16) for i in (0, 2, 4)], device=device, dtype=torch.int32)
-    else:
-        rgb = torch.tensor(ImageColor.getrgb(name), device=device, dtype=torch.int32)
-    return rgb
+    digits = _hex_color(color)
+    return torch.tensor([int(digits[i:i+2], 16) for i in (0, 2, 4)], device=device, dtype=torch.int32)
 
 
 def _overlay(rgb, color, mask, opacity):
     alpha = (mask.float() * opacity).round().to(torch.int32)[..., None]
-    return (((rgb * (255 - alpha) + color * alpha + 128) * 257) >> 16).byte()
+    rgb = rgb.int()
+    mixed = torch.addcmul(rgb * 255 + 128, color - rgb, alpha)
+    return mixed.mul_(257).bitwise_right_shift_(16).byte()
 
 
 def _yuv(rgb):
     r, g, b = rgb.to(torch.int32).unbind(-1)
-    y = ((8414*r + 16519*g + 3208*b + (16 << 15) + (1 << 14)) >> 15).byte()
+    y = r.mul(8414).add_(g, alpha=16519).add_(b, alpha=3208)
+    y = y.add_((16 << 15) + (1 << 14)).bitwise_right_shift_(15).byte()
     # RGB chroma is centered in each 2x2 block. The horizontal pair
     # is averaged on input, and the two rows are then downsampled.
     def subsample(channel):
@@ -366,8 +434,10 @@ def _yuv(rgb):
 
     r, g, b = [subsample(channel) for channel in (r, g, b)]
     offset = (128 << 17) + (1 << 16)
-    u = ((-4857*r - 9535*g + 14392*b + offset) >> 17).byte()
-    v = ((14392*r - 12052*g - 2339*b + offset) >> 17).byte()
+    u = r.mul(-4857).add_(g, alpha=-9535).add_(b, alpha=14392)
+    v = r.mul(14392).add_(g, alpha=-12052).add_(b, alpha=-2339)
+    u = u.add_(offset).bitwise_right_shift_(17).byte()
+    v = v.add_(offset).bitwise_right_shift_(17).byte()
     return y, u, v
 
 
@@ -405,6 +475,7 @@ class Composition:
             self.scene = _vignette(self.scene, vignette)
         self.still = _yuv(self.scene)
         if band_height:
+            self.region = self.scene[self.first:self.last, self.x:self.right].int()
             self.color = _rgb_color(color, device)
 
     def planes(self, masks, first, last, repeated_after=None):
@@ -416,7 +487,7 @@ class Composition:
                     previous = mask.float() if previous is None else torch.maximum(mask, previous * self.trail)
                 filtered.append((previous + .5).byte())
             masks = torch.stack(filtered)
-        region = self.scene[self.first:self.last, self.x:self.right]
+        region = self.region if self.last > self.first else None
         if self.glow:
             region = _overlay(region, self.color, _blur(masks), self.glow)
         if self.last > self.first:
@@ -448,12 +519,101 @@ class Composition:
             result = tuple(plane.expand(last - first, -1, -1) for plane in self.still)
         return result, previous
 
-    def batches(self, masks, frames, repeated_after=None):
+    def batches(self, masks, frames, repeated_after=None, size=8):
         def compose(first, last):
             planes, previous = self.planes(masks(first, last), first, last, repeated_after)
             planes = [plane.cpu().numpy() for plane in planes]
             self.previous = previous
             return planes
 
-        for _, _, planes in _batches(frames, 8, self.device, compose):
+        for _, _, planes in _batches(frames, size, self.device, compose):
             yield from zip(*planes)
+
+
+def render_frames(pixels, width, height, audio, rate, layout, style, band_h, dot, fps, gain, color,
+                  glow, trail, vignette, fade_in, fade_out, stereo, gap, thickness, bar_count,
+                  device, frames, progress, *, on_mask=None):
+    device = torch.device(device)
+    duration = len(audio) / rate
+    fades = _fade_factors(frames, fps, duration, fade_in, fade_out)
+    repeated_after = None
+    x, inner = 0, width
+    if style == "(none)":
+        glow = trail = 0
+
+        def masks(first, last):
+            return None
+    else:
+        part_width = (width - gap) // 2 if stereo else width
+        x, inner, columns, q, margin = _band_geometry(style, part_width, dot, bar_count)
+        spectrum = Spectrum(inner, max(1, columns), q, rate, fps, device)
+        # The reference emits an EOF spectrum at or after the end of the clip.
+        # Normalization sees that spectrum, while framesync holds the last
+        # on-time mask until the video ends.
+        lookahead = spectrum.size // 2
+        regular = min(frames, max(0, ((len(audio) - lookahead + 1) * fps + rate - 1) // rate))
+        analysed = min(frames, regular + 1)
+        power = spectrum.analyse(audio, analysed, stereo, layout, progress)
+
+        def measure(channel):
+            def batches():
+                for _, last, values in spectrum.power_batches(audio, analysed, stereo, layout):
+                    if progress:
+                        progress(last, frames)
+                    yield values[:, channel]
+            return spectrum.full_scale(None, MEASURE_H, batches=batches)
+
+        level = (min(spectrum.full_scale(part, MEASURE_H) for part in power) if power is not None
+                 else min(measure(channel) for channel in range(2 if stereo else 1))) * gain ** 1.5
+        if progress:
+            progress(frames, frames)
+        repeated_after = regular
+        band = Band(style, part_width if stereo else (width if style == "spline" else inner),
+                      band_h, x if stereo else 0, inner, columns, dot, thickness, margin, device)
+
+        def masks(first, last):
+            if not regular:
+                # Before the first timestamped mask, alphamerge leaves the
+                # solid layer's own alpha in place.
+                return torch.full((last-first, band_h, inner if not stereo else width),
+                                  _color_alpha(color), dtype=torch.uint8, device=device)
+            start, end = min(first, regular - 1), min(last, regular)
+            current = (spectrum._power(audio, start, end, stereo, layout).unbind(1) if power is None
+                       else tuple(part[start:end] for part in power))
+            parts = []
+            for part in current:
+                height_batch = spectrum.height_batch(band_h, band.rows)
+                if len(part) <= height_batch:
+                    heights = spectrum.heights(part, level, band_h, band.rows)
+                else:
+                    heights = torch.cat([spectrum.heights(chunk, level, band_h, band.rows)
+                                         for chunk in part.split(height_batch)])
+                if last > end:
+                    heights = torch.cat((heights, heights[-1:].expand(last - first - len(heights), -1)))
+                parts.append(band.mask(heights))
+            if stereo:
+                result = torch.cat((parts[0], parts[0].new_zeros((last-first, band_h, width-2*part_width)),
+                                    parts[1].flip((-1,))), dim=-1)
+            else:
+                result = parts[0]
+            if on_mask:
+                on_mask(first, result)
+            return result
+
+        if stereo or style == "spline":
+            x, inner = 0, width
+    composition = Composition(pixels, width, height, band_h, BOTTOM_MARGIN, x, inner,
+                                color, glow, trail, vignette, fades, device)
+    working = width * height * 2 + width * band_h * 44
+    if fade_in or fade_out:
+        working = max(working, width * height * 36)
+    if glow:
+        padded_width = 1 << (width + 111).bit_length()
+        padded_height = 1 << (band_h + 111).bit_length()
+        working = max(working, 24 * max(band_h * padded_width, width * padded_height))
+    if style == "spline":
+        # The segment work is tiled inside _spline. Account for its fixed
+        # workspace separately by reducing the number of concurrent masks.
+        reach = 2 * math.ceil(thickness / 2 + .5) + 2
+        working = max(working, 2 * inner * reach**2 * 64)
+    return composition.batches(masks, frames, repeated_after, _batch_size(working, 8))

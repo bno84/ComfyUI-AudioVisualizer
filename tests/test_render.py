@@ -1,5 +1,5 @@
-"""Real library-filter and codec tests: no FFmpeg/FFprobe executable is required."""
-import importlib.util
+"""Real torch renderer and codec tests: no FFmpeg/FFprobe executable is required."""
+import importlib
 import json
 import math
 import os
@@ -11,14 +11,44 @@ import unittest
 from unittest.mock import patch
 
 import av
+import torch
 import numpy as np
 # Windows/Python 3.10 may run an OS probe while importing these helpers.
 # Import before setUp blocks subprocesses during renderer execution.
 import numpy.testing as npt
 
-spec = importlib.util.spec_from_file_location("visualizer_render", Path(__file__).resolve().parents[1] / "render.py")
-R = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(R)
+from test_nodes import package
+
+R = importlib.import_module(package.__name__ + ".render")
+T = R.torch_render
+
+
+def setUpModule():
+    global previous_threads
+    previous_threads = torch.get_num_threads()
+    torch.set_num_threads(min(4, previous_threads))
+
+
+def tearDownModule():
+    torch.set_num_threads(previous_threads)
+
+
+def grid(style, width, height, dot=17, bars=64):
+    _, inner, columns, _, margin = T._band_geometry(style, width, dot, bars)
+    return T.Band(style, inner, height, 0, inner, columns, dot, 2, margin, torch.device("cpu")).grid.numpy()
+
+
+def raw_frames(pixels, width, height, audio, style, band, dot, fps, gain=1.3, color="#9750c4",
+               glow=0, trail=0, vignette=0, stereo=False, gap=0):
+    frames = int(len(audio) / audio.rate * fps)
+    for planes in T.render_frames(pixels, width, height, audio.data, audio.rate, av.AudioLayout(audio.layout),
+                                  style, band, dot, fps, gain, color, glow, trail, vignette,
+                                  0, 0, stereo, gap, 2, 64, "cpu", frames, None):
+        yield R._video_frame(planes, width, height).to_ndarray(format="rgb24")
+
+
+def spline(heights, width, height, thickness=2):
+    return T._spline(torch.as_tensor(heights)[None], width, height, thickness)[0].numpy()
 
 
 def tone(seconds=1, rate=48000, channels=1):
@@ -38,38 +68,19 @@ def audio_samples(path):
 
 
 class DependencyTest(unittest.TestCase):
-    def test_missing_selected_encoder_and_filter(self):
+    def test_missing_selected_encoder(self):
         real = av.Codec
+
         def codec(name, mode):
             if name == "libx265":
                 raise ValueError("unavailable")
-            return real(name, mode)
-        with patch.object(av, "Codec", side_effect=codec), \
-                patch.object(av.filter, "filters_available", av.filter.filters_available - {"showcqt"}):
-            with self.assertRaisesRegex(RuntimeError, "encoders: libx265; filters: showcqt"):
-                R.check_features("h265", "aac", "bars")
-
-    def test_none_needs_only_scene_filters_and_selected_encoders(self):
-        real = av.Codec
-        def codec(name, mode):
             self.assertIn(name, ("libx264", "aac"))
             return real(name, mode)
-        with patch.object(av, "Codec", side_effect=codec), \
-                patch.object(av.filter, "filters_available", R.SCENE_FILTERS):
-            R.check_features("h264", "aac", "(none)")
-            with self.assertRaisesRegex(RuntimeError, "filters: fade"):
-                R.check_features("h264", "aac", "(none)", fade_in=1)
-            with self.assertRaisesRegex(RuntimeError, "filters: vignette"):
-                R.check_features("h264", "aac", "(none)", vignette=.2)
 
-    def test_effect_and_backend_filter_requirements(self):
-        available = av.filter.filters_available - {"gblur", "split"}
-        with patch.object(av.filter, "filters_available", available):
-            R.check_features("h264", "aac", "bars")
-            with self.assertRaisesRegex(RuntimeError, "filters: gblur, split"):
-                R.check_features("h264", "aac", "bars", glow=.5)
-        with patch.object(av.filter, "filters_available", set()):
-            R.check_features("h264", "aac", "bars", vignette=.5, glow=.5, torch_path=True)
+        with patch.object(av, "Codec", side_effect=codec):
+            R.check_encoders("h264", "aac")
+            with self.assertRaisesRegex(RuntimeError, "encoders: libx265"):
+                R.check_encoders("h265", "aac")
 
 
 class RenderTest(unittest.TestCase):
@@ -89,6 +100,14 @@ class RenderTest(unittest.TestCase):
                            data.tobytes(), rate, data.shape[1], path,
                            **{"codec": "h264", "fps": 30, **opts})
         return path, written
+
+    def test_only_prefixed_hex_colors_are_accepted(self):
+        for color in ("#9750c4", "0x9750C4", "#9750c480", "0x9750c480"):
+            with self.subTest(color=color):
+                self.render(color=color, data=tone(.05))
+        for color in ("red", "random", "9750c4", "#abc", "#9750c4zz"):
+            with self.subTest(color=color), self.assertRaisesRegex(ValueError, "#RRGGBB"):
+                self.render(color=color)
 
     def test_vp9_opus_containers_metadata_and_seeking(self):
         for container in R.CONTAINERS:
@@ -183,9 +202,7 @@ class RenderTest(unittest.TestCase):
 
     def test_none_bypasses_spectrum_and_unused_controls(self):
         for style in ("none", "(none)"):
-            with self.subTest(style=style), patch.object(R, "full_scale", side_effect=AssertionError()), \
-                    patch.object(R, "_spectrum", side_effect=AssertionError()), \
-                    patch.object(av.filter, "filters_available", R.SCENE_FILTERS):
+            with self.subTest(style=style), patch.object(T, "Spectrum", side_effect=AssertionError()):
                 path, frames = self.render(width=16, height=16, style=style, fade_in=0, fade_out=0,
                                            color="unused", band_height=0, gain=99, dot=0)
                 self.assertTrue(path.exists())
@@ -206,11 +223,8 @@ class RenderTest(unittest.TestCase):
         for case in fixture["cases"]:
             width, height, strength = case["width"], case["height"], case["strength"]
             with self.subTest(width=width, height=height, strength=strength):
-                audio = R._Audio(bytes(4800*4), 48000, 1)
-                graph, sink, source = R._composition(bytes([200]*3)*width*height, width, height,
-                                                     audio, "(none)", 0, 17, 60, 1,
-                                                     "#9750c4", 0, 0, strength, 0, 0)
-                frame = R._Feed(audio, source).read(sink).to_ndarray(format="rgb24")
+                image = torch.full((height, width, 3), 200, dtype=torch.uint8)
+                frame = T._vignette(image, strength).numpy()
                 for point in case["points"]:
                     self.assertAlmostEqual(float(frame[point["y"], point["x"]].mean()),
                                            point["value"], delta=3)
@@ -223,16 +237,16 @@ class RenderTest(unittest.TestCase):
             for volume in (.0001, .05, .6):
                 with self.subTest(style=style, volume=volume):
                     audio = R._Audio((volume*base).astype("<f4").tobytes(), rate, 1)
-                    full = R.full_scale(audio, style, 640, 12, fps, 2*fps)
-                    self.assertEqual(R._peak(audio, style, 640, 12, fps, full, 2*fps, None), 1)
-                    smaller = R._peak(audio, style, 640, 12, fps, full*.97**1.5, 2*fps, None)
+                    _, inner, columns, q, _ = T._band_geometry(style, 640, 12, 64)
+                    spectrum = T.Spectrum(inner, columns, q, rate, fps, torch.device("cpu"))
+                    power, = spectrum.analyse(audio.data, 2*fps, False, av.AudioLayout(audio.layout), None)
+                    full = spectrum.full_scale(power, T.MEASURE_H)
+                    self.assertEqual(spectrum.heights(power, full, T.MEASURE_H, T.MEASURE_H).max(), T.MEASURE_H)
+                    smaller = spectrum.heights(power, full*.97**1.5, T.MEASURE_H, T.MEASURE_H).max() / T.MEASURE_H
                     self.assertGreater(smaller, .95)
                     self.assertLess(smaller, 1)
 
     def test_silence_normalization_and_subsecond_clips(self):
-        audio = R._Audio(bytes(4800*4), 48000, 1)
-        for style in ("bars", "dots"):
-            self.assertEqual(R.full_scale(audio, style, 640, 12, 60, 6), 1)
         for style in R.STYLES:
             for fps, seconds in ((30, .05), (60, .02), (60, .1)):
                 with self.subTest(style=style, fps=fps, seconds=seconds):
@@ -244,16 +258,9 @@ class RenderTest(unittest.TestCase):
         data[48000:] = 0
         audio = R._Audio(data.tobytes(), 48000, 1)
         def frames(style, glow=0, trail=0):
-            graph, sink, source = R._composition(bytes([180]*3)*640*360, 640, 360,
-                                                 audio, style, 62, 12, 30, 64, "#ff0000",
-                                                 glow, trail, 0, 0, 0)
-            feed = R._Feed(audio, source)
-            selected = {}
-            for n in range(90):
-                frame = feed.read(sink)
-                if n in (15, 89) or 33 <= n < 45:
-                    selected[n] = frame.to_ndarray(format="rgb24")
-            return selected
+            return {n: frame for n, frame in enumerate(raw_frames(
+                bytes([180]*3)*640*360, 640, 360, audio, style, 62, 12, 30,
+                color="#ff0000", glow=glow, trail=trail)) if n in (15, 89) or 33 <= n < 45}
         for style in ("bars", "dots"):
             plain, glow, trail = frames(style), frames(style, glow=1), frames(style, trail=.8)
             self.assertTrue(np.any(plain[15][-65:] != 180))
@@ -267,15 +274,8 @@ class RenderTest(unittest.TestCase):
         # Remainders in either dimension used to put mask boundaries through LEDs.
         for width, height, dot in ((572, 186, 17), (1280, 252, 17), (640, 62, 12), (576, 192, 12)):
             with self.subTest(width=width, height=height, dot=dot):
-                _, _, _, grid, columns = R._spectrum("dots", width, height, dot, 30, 1)
-                rows = height // dot
-                graph = av.filter.Graph()
-                source = graph.add("color", f"black:s={width}x{height}:r=30")
-                end = R._chain(graph, source, ("format", "gray"), ("geq", grid))
-                sink = graph.add("buffersink")
-                end.link_to(sink)
-                graph.configure()
-                pixels = sink.pull().to_ndarray(format="gray")
+                pixels = grid("dots", width, height, dot)
+                columns, rows = width // dot, height // dot
                 self.assertGreater(pixels.max(), 0)
                 # Include the outside edges: a remainder must not leave half an LED there.
                 xs = np.clip(np.rint(np.arange(columns + 1) * width / columns - .5).astype(int), 0, width-1)
@@ -286,14 +286,7 @@ class RenderTest(unittest.TestCase):
     def test_dot_preview_reference_matches_rendered_grid(self):
         fixture = json.loads((Path(__file__).parent / "dots-reference.json").read_text())
         for case in fixture["cases"]:
-            _, width, _, grid, _ = R._spectrum("dots", case["width"], case["height"], case["dot"], 30, 1)
-            graph = av.filter.Graph()
-            source = graph.add("color", f"black:s={width}x{case['height']}:r=30")
-            end = R._chain(graph, source, ("format", "gray"), ("geq", grid))
-            sink = graph.add("buffersink")
-            end.link_to(sink)
-            graph.configure()
-            pixels = sink.pull().to_ndarray(format="gray")
+            pixels = grid("dots", case["width"], case["height"], case["dot"])
             for x, y, expected in case["samples"]:
                 self.assertAlmostEqual(int(pixels[y, x]), expected, delta=1)
 
@@ -305,11 +298,10 @@ class RenderTest(unittest.TestCase):
                     if channels == 2:
                         data[:, 1] = 0
                     audio = R._Audio(data.tobytes(), 48000, channels)
-                    graph, sink, source = R._composition(bytes(640*144*3), 640, 144,
-                        audio, style, 50, 12, 30, 64, "#ffffff", 0, 0, 0, 0, 0, True, 81)
-                    feed = R._Feed(audio, source)
-                    images = [feed.read(sink).to_ndarray(format="rgb24") for _ in range(18)]
-                    pixels = images[10]
+                    pixels = list(raw_frames(bytes(640*144*3), 640, 144, audio, style, 50,
+                                             12, 30, color="#ffffff", stereo=True, gap=81))[10]
+                    # Luma is independent per pixel; use it to avoid chroma sharing at the gap.
+                    pixels = pixels.mean(axis=-1).round().astype(np.uint8)
                     self.assertGreater(pixels[:, :279].max(), 20)
                     self.assertEqual(pixels[:, 279:361].max(), 0)
                     if channels == 1:
@@ -317,8 +309,8 @@ class RenderTest(unittest.TestCase):
                     elif style == "spline":
                         right = pixels[:, -279:]
                         self.assertGreater(right.max(), 20)
-                        self.assertLessEqual(np.count_nonzero(right.max(axis=(1, 2))), 3)
-                        self.assertGreater(np.count_nonzero(pixels[:, :279].max(axis=(1, 2))), 3)
+                        self.assertLessEqual(np.count_nonzero(right.max(axis=1)), 3)
+                        self.assertGreater(np.count_nonzero(pixels[:, :279].max(axis=1)), 3)
                     else:
                         self.assertEqual(pixels[:, -279:].max(), 0)
                     path, count = self.render(data=data, style=style, stereo_mirror=True,
@@ -327,12 +319,11 @@ class RenderTest(unittest.TestCase):
                     npt.assert_allclose(audio_samples(path), data, atol=1.2e-7)
 
     def test_spline_silence_and_interpolation_bounds(self):
-        silent = R._spline_mask(np.zeros((50, 64), np.uint8), 320, 50)
+        silent = spline(np.zeros(64), 320, 50)
         self.assertTrue(np.all(silent[:, 1:-1].max(axis=0) > 0))
         self.assertEqual(silent[:-4].max(), 0)
         heights = np.arange(64) % 16
-        mask = (np.arange(50)[:, None] >= 50-heights).astype(np.uint8)*255
-        curve = R._spline_mask(mask, 320, 50)
+        curve = spline(heights, 320, 50)
         self.assertEqual(curve[:32].max(), 0)
         self.assertGreater(curve.max(), 0)
         with self.assertRaisesRegex(ValueError, "stereo_gap"):
@@ -342,16 +333,13 @@ class RenderTest(unittest.TestCase):
         for thickness in (1, 2, 8, 32):
             for heights in (np.zeros(64), np.arange(64) % 2,
                             np.where(np.arange(64) % 8 == 0, 30, 0)):
-                mask = (np.arange(126)[:, None] >= 126-heights).astype(np.uint8)*255
-                curve = R._spline_mask(mask, 640, 126, thickness)
+                curve = spline(heights, 640, 126, thickness)
                 self.assertTrue(np.all(curve[:, 1:-1].max(axis=0) > 0))
 
     def test_spline_floor_and_thickness(self):
         for thickness in (1, 2, 8, 32):
             for level in (0, 1, 25, 126):
-                mask = np.zeros((126, 64), np.uint8)
-                mask[-level:] = 255
-                curve = R._spline_mask(mask, 640, 126, thickness)
+                curve = spline(np.full(64, level), 640, 126, thickness)
                 self.assertGreater(curve.max(), 0)
                 self.assertEqual(curve[0].max(), 0)
                 self.assertEqual(curve[-1].max(), 0)
@@ -359,7 +347,7 @@ class RenderTest(unittest.TestCase):
                 self.assertEqual(curve[:, -1].max(), 0)
                 column = curve[:, 320] / 255
                 self.assertAlmostEqual(column.sum(), thickness, delta=.1)
-        tiny = R._spline_mask(np.full((16, 64), 255, np.uint8), 128, 16, 32)
+        tiny = spline(np.full(64, 16), 128, 16, 32)
         self.assertEqual(tiny[0].max(), 0)
         self.assertEqual(tiny[-1].max(), 0)
         path, count = self.render(style="spline", line_thickness=8, gain=.25,
@@ -369,78 +357,26 @@ class RenderTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "line_thickness"):
                 self.render(style="spline", line_thickness=invalid)
 
-    def test_stroke_width_is_perpendicular_to_horizontal_vertical_and_diagonal_lines(self):
-        horizontal = R._stroke_polyline(np.array([[20, 64], [108, 64]]), 128, 128, 8)
-        vertical = R._stroke_polyline(np.array([[64, 20], [64, 108]]), 128, 128, 8)
-        npt.assert_array_equal(horizontal, vertical.T)
-        offsets = np.linspace(-12, 12, 2401)
-        for slope in (0, 1, 4, 20):
-            direction = np.array([1., slope])
-            direction /= np.linalg.norm(direction)
-            normal = np.array([-direction[1], direction[0]])
-            points = np.array([64-direction*50, 64+direction*50])
-            for thickness in (2, 8, 16):
-                mask = R._stroke_polyline(points, 128, 128, thickness) / 255
-                xy = 64 + offsets[:, None]*normal
-                # Bilinear samples across the normal, away from the caps.
-                x, y = xy[:, 0], xy[:, 1]
-                ix, iy = x.astype(int), y.astype(int)
-                fx, fy = x-ix, y-iy
-                coverage = ((1-fx)*(1-fy)*mask[iy, ix] + fx*(1-fy)*mask[iy, ix+1]
-                            + (1-fx)*fy*mask[iy+1, ix] + fx*fy*mask[iy+1, ix+1])
-                self.assertAlmostEqual(np.trapezoid(coverage, offsets), thickness, delta=.35)
-
     def test_spline_glow_uses_the_thick_stroke_mask(self):
         def halo(thickness):
-            mask = R._stroke_polyline(np.array([[20, 64], [108, 64]]), 128, 128, thickness)
-            frame = av.VideoFrame.from_ndarray(mask, format="gray")
-            frame.time_base = R.Fraction(1, 30)
-            graph = av.filter.Graph()
-            source = graph.add_buffer(template=frame)
-            end = R._chain(graph, source, ("gblur", "sigma=5"))
-            sink = graph.add("buffersink")
-            end.link_to(sink)
-            graph.configure()
-            source.push(frame)
-            return sink.pull().to_ndarray(format="gray")
+            mask = spline(np.zeros(64), 128, 128, thickness)
+            return T._blur(torch.from_numpy(mask)[None])[0].numpy()
+
         thin, thick = halo(2), halo(8)
         self.assertGreater(thick.sum(), thin.sum())
-        self.assertGreater(thick[54, 64], thin[54, 64])
-
-    def test_spline_preview_reference_matches_renderer(self):
-        fixture = json.loads((Path(__file__).parent / "spline-reference.json").read_text())
-        for case in fixture["cases"]:
-            heights = np.array(case["heights"])
-            mask = (np.arange(case["height"])[:, None] >= case["height"]-heights).astype(np.uint8)*255
-            with patch.object(R, "_stroke_polyline", return_value=None) as stroke:
-                R._spline_mask(mask, case["width"], case["height"], case["thickness"])
-            npt.assert_allclose(stroke.call_args.args[0][case["indices"]], case["points"], atol=1e-9)
+        self.assertGreater(thick[116, 64], thin[116, 64])
 
     def test_bar_count_grid_measurement_and_stereo_render(self):
         for count in (8, 32, 64, 128, 256):
             with self.subTest(count=count):
-                _, width, _, grid, columns = R._spectrum("bars", 1028, 64, 17, 30, 1, bar_count=count)
-                self.assertEqual(columns, count)
-                graph = av.filter.Graph()
-                source = graph.add("color", f"black:s={width}x64:r=30")
-                end = R._chain(graph, source, ("format", "gray"), ("geq", grid))
-                sink = graph.add("buffersink")
-                end.link_to(sink)
-                graph.configure()
-                lit = sink.pull().to_ndarray(format="gray")[0] > 127
+                lit = grid("bars", 1028, 64, bars=count) > 127
                 runs = int(lit[0]) + np.count_nonzero(~lit[:-1] & lit[1:])
                 self.assertEqual(runs, count)
-                audio = R._Audio(tone(.3).tobytes(), 48000, 1)
-                level = R.full_scale(audio, "bars", 514, 17, 30, 9, bar_count=count)
-                self.assertEqual(R._peak(audio, "bars", 514, 17, 30, level, 9, None, bar_count=count), 1)
                 for stereo in (False, True):
-                    with patch.object(R, "_spectrum", wraps=R._spectrum) as spectrum:
-                        path, frames = self.render(width=1028, data=tone(.3), bar_count=count,
-                                                  stereo_mirror=stereo, stereo_gap=0)
+                    path, frames = self.render(width=1028, data=tone(.3), bar_count=count,
+                                               stereo_mirror=stereo, stereo_gap=0)
                     self.assertTrue(path.exists())
                     self.assertEqual(frames, 9)
-                    self.assertTrue(spectrum.call_args_list)
-                    self.assertTrue(all(c.kwargs.get("bar_count") == count for c in spectrum.call_args_list))
         for value in (0, 7, 257, 32.5, True):
             with self.assertRaisesRegex(ValueError, "bar_count"):
                 self.render(bar_count=value)

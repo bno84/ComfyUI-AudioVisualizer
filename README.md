@@ -15,15 +15,14 @@ Insert your own image and use the mock preview to adjust the style.
 
 Then restart ComfyUI and refresh the browser. Requires ComfyUI 0.38.0 or
 newer. It uses PyAV (av>=17), already required by that ComfyUI version, and
-ComfyUI's torch and NumPy. CPU-only installations use the PyAV filter graph.
-Both paths use PyAV’s bundled libraries and run without an FFmpeg executable.
+ComfyUI's torch and NumPy. PyAV uses its bundled FFmpeg libraries for encoding
+and muxing. An FFmpeg executable is optional.
 
 Manager installations install the pack's Python requirements automatically.
 For a manual installation, install `requirements.txt` using the same Python
 environment that runs ComfyUI. Standard PyAV wheels include FFmpeg libraries
 for Windows, macOS and Linux; system or custom builds may have different
-features. The node checks the selected encoders and the filters needed by
-the selected style on the CPU path. Missing capabilities are named in the error. Installing an `ffmpeg` executable
+features. The node names any selected encoders missing from the PyAV build. Installing an `ffmpeg` executable
 does not add features to PyAV's libraries. With conda or another managed
 environment, use its package manager to manage PyAV/FFmpeg rather than
 overlaying a pip installation; codec availability depends on that build.
@@ -43,7 +42,8 @@ Each one connected and not empty is saved in the video's metadata. Some players,
 such as Dragon Player, show the title; VLC does not.
 
 - **Visualization:** (none) (still image + audio only), bars, dots, or spline, color, band height, gain, glow, and trails.
-  Spectrum controls hide in (none) mode; dot spacing appears in dots mode.
+  Spectrum controls hide in (none) mode. Dot spacing appears in dots mode.
+  Use hexadecimal colors in `#RRGGBB` or `0xRRGGBB` format, optionally followed by two alpha digits.
 - **Band height:** the spectrum band's share of the video height, 0.1–0.9
   (default 0.35).
 - **Gain:** the height of the loudest moment. The audio is measured before
@@ -73,21 +73,21 @@ such as Dragon Player, show the title; VLC does not.
 The filename includes the style automatically, e.g.
 `video/song_visualizer_bars_00001_.mp4`. Disable `enabled` to skip rendering.
 
-On a ComfyUI GPU device, torch computes the constant-Q spectrum and reuses
-it for gain measurement. Torch composites the band in bounded frame batches
-and sends 8-bit YUV 4:2:0 planes to PyAV. CPU-only installations measure and
-render with PyAV's FFmpeg filters. Quiet audio can need extra measurement
-passes on CPU. The (none) style skips spectrum analysis.
+Torch measures the constant-Q spectrum and composites 8-bit YUV 4:2:0 frames
+in batches. The node uses the CUDA device selected by ComfyUI, including
+ROCm, or uses the CPU. A recognized GPU backend error restarts the render
+on the CPU. For long or wide renders, torch recomputes the spectrum during
+rendering when it would exceed the cache budget. The (none) style skips
+spectrum analysis.
 
-Both paths feed bounded audio chunks and frames directly to the encoders,
+The renderer feeds bounded audio chunks and frames directly to the encoders,
 without temporary raw image/audio files or a full-song image batch. The video
 is published only after encoding closes successfully; cancellation removes
 the temporary output. A hard process kill can leave a `.audio-viz-*`
 file in the output folder; it can be deleted after that process has stopped.
 
 Existing workflows retain their MP4 output and codec settings.
-The FFmpeg libraries in a different PyAV version can produce slightly different
-pixels. Opus in MP4 can expose encoder padding when decoded to raw samples,
+Opus in MP4 can expose encoder padding when decoded to raw samples,
 although the recorded audio duration is preserved.
 
 Workflows saved with 0.1 keep their settings, but gain resets to 1.3: it used
@@ -128,13 +128,13 @@ their existing frequency resolution.
 ## Tests
 
 ```sh
-python3 -m pip install -r requirements.txt numpy
-python3 -m unittest discover -s tests
+python3 -m pip install -r requirements.txt numpy torch
+python3 -m unittest discover -s tests -v
 node --test tests/*.mjs
 ```
 
-Render tests use real PyAV filters and encoders and block subprocess rendering.
-CI runs them on Linux with minimum and current PyAV versions, and on Windows
-with the current runtime. Torch parity tests run on a CPU device and skip
-when torch is absent. The Linux ComfyUI job installs CPU torch and compares
-raw frames with the FFmpeg graph.
+Use ComfyUI's Python environment if it already provides torch. Render tests
+use torch on the CPU and real PyAV encoders. They compare masks, band heights
+and raw YUV with frozen references from the former FFmpeg renderer.
+CI runs the same references on Linux, Windows and Apple Silicon, with minimum
+and current PyAV coverage on Linux.

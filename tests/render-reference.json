@@ -1,0 +1,174 @@
+{
+  "commit": "7b6fb018535f31ad56c74310eb428d3093239a10",
+  "pyav": "19.0.2",
+  "ffmpeg": "9.0.2",
+  "libraries": {
+    "libavutil": [
+      61,
+      1,
+      102
+    ],
+    "libavcodec": [
+      63,
+      1,
+      102
+    ],
+    "libavformat": [
+      63,
+      1,
+      102
+    ],
+    "libavdevice": [
+      63,
+      1,
+      102
+    ],
+    "libavfilter": [
+      12,
+      1,
+      102
+    ],
+    "libswscale": [
+      10,
+      1,
+      102
+    ],
+    "libswresample": [
+      7,
+      1,
+      102
+    ]
+  },
+  "architecture": "x86_64",
+  "audio": "Synthetic stereo chirps at 48 kHz, 0.56 seconds",
+  "cases": [
+    {
+      "name": "bars30",
+      "style": "bars",
+      "fps": 30,
+      "stereo": false,
+      "dot": 17,
+      "bars": 8,
+      "thickness": 2,
+      "indices": [
+        0,
+        5,
+        8,
+        15
+      ],
+      "level": 25.224818161074207,
+      "glow": 0,
+      "trail": 0,
+      "vignette": 0,
+      "fade_in": 0,
+      "fade_out": 0
+    },
+    {
+      "name": "dots60",
+      "style": "dots",
+      "fps": 60,
+      "stereo": false,
+      "dot": 4,
+      "bars": 64,
+      "thickness": 2,
+      "indices": [
+        0,
+        11,
+        16,
+        32
+      ],
+      "level": 2.660179995257812,
+      "glow": 0,
+      "trail": 0,
+      "vignette": 0,
+      "fade_in": 0,
+      "fade_out": 0,
+      "gain": 0.2857142857142857,
+      "threshold": "Multi-tap area downscale from 126 to 31 rows. Scalar and x86 rounding produce different heights at this gain."
+    },
+    {
+      "name": "spline60",
+      "style": "spline",
+      "fps": 60,
+      "stereo": false,
+      "dot": 17,
+      "bars": 64,
+      "thickness": 8,
+      "indices": [
+        0,
+        11,
+        16,
+        32
+      ],
+      "level": 24.8416604904672,
+      "glow": 0,
+      "trail": 0,
+      "vignette": 0,
+      "fade_in": 0,
+      "fade_out": 0
+    },
+    {
+      "name": "stereo30",
+      "style": "dots",
+      "fps": 30,
+      "stereo": true,
+      "dot": 17,
+      "bars": 64,
+      "thickness": 2,
+      "indices": [
+        0,
+        5,
+        8,
+        15
+      ],
+      "level": 26.86071392151941,
+      "glow": 0.7,
+      "trail": 0.89,
+      "vignette": 0.7,
+      "fade_in": 0.21,
+      "fade_out": 0.42
+    },
+    {
+      "name": "stereo-spline",
+      "style": "spline",
+      "fps": 60,
+      "stereo": true,
+      "dot": 17,
+      "bars": 64,
+      "thickness": 16,
+      "indices": [
+        0,
+        11,
+        16,
+        32
+      ],
+      "level": 24.8416604904672,
+      "glow": 0.7,
+      "trail": 0.89,
+      "vignette": 0,
+      "fade_in": 0,
+      "fade_out": 0
+    },
+    {
+      "name": "still",
+      "style": "(none)",
+      "fps": 30,
+      "stereo": false,
+      "dot": 17,
+      "bars": 64,
+      "thickness": 2,
+      "indices": [
+        0,
+        5,
+        8,
+        15
+      ],
+      "level": 1,
+      "glow": 0,
+      "trail": 0,
+      "vignette": 0.7,
+      "fade_in": 0.21,
+      "fade_out": 0.42
+    }
+  ]
+}
