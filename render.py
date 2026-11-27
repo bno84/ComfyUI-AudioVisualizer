@@ -29,15 +29,19 @@ VIDEO_ENCODERS = {"h264": "libx264", "h265": "libx265", "vp9": "libvpx-vp9"}
 AUDIO_ENCODERS = {"flac": "flac", "aac": "aac", "opus": "libopus"}
 SCENE_FILTERS = frozenset({"buffer", "buffersink", "format", "loop", "setpts", "fps"})
 SPECTRUM_FILTERS = frozenset({
-    "abuffer", "volume", "showcqt", "scale", "lut", "color", "geq", "blend", "lagfun",
-    "split", "alphamerge", "colorchannelmixer", "gblur", "overlay",
+    "abuffer", "volume", "showcqt", "scale", "lut", "color", "lagfun",
+    "alphamerge", "colorchannelmixer", "overlay",
 })
 CHUNK_SAMPLES = 1024
 
 
-def check_features(codec, audio_codec, style, vignette=0, fade_in=0, fade_out=0, *, torch_path=False):
+def check_features(codec, audio_codec, style, vignette=0, fade_in=0, fade_out=0, *, glow=0, torch_path=False):
     """Check the library build actually used by PyAV, not an unrelated executable."""
     needed = SCENE_FILTERS | (SPECTRUM_FILTERS if style != "(none)" else set())
+    if style in ("bars", "dots"):
+        needed |= {"geq", "blend"}
+    if style != "(none)" and glow:
+        needed |= {"gblur", "split"}
     if vignette:
         needed |= {"vignette"}
     if fade_in or fade_out:
@@ -583,7 +587,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     if frames < 1:
         raise ValueError("duration is shorter than one output frame")
     fade_in, fade_out = min(fade_in, dur), min(fade_out, dur)
-    check_features(codec, audio_codec, style, vignette, fade_in, fade_out, torch_path=device is not None)
+    check_features(codec, audio_codec, style, vignette, fade_in, fade_out, glow=glow, torch_path=device is not None)
     measure_units = int(frames * MEASURE_SHARE / (1 - MEASURE_SHARE)) if style != "(none)" else 0
     total, shown = frames + measure_units, 0
 

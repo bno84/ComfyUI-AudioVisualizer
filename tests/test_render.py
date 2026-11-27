@@ -62,6 +62,15 @@ class DependencyTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "filters: vignette"):
                 R.check_features("h264", "aac", "(none)", vignette=.2)
 
+    def test_effect_and_backend_filter_requirements(self):
+        available = av.filter.filters_available - {"gblur", "split"}
+        with patch.object(av.filter, "filters_available", available):
+            R.check_features("h264", "aac", "bars")
+            with self.assertRaisesRegex(RuntimeError, "filters: gblur, split"):
+                R.check_features("h264", "aac", "bars", glow=.5)
+        with patch.object(av.filter, "filters_available", set()):
+            R.check_features("h264", "aac", "bars", vignette=.5, glow=.5, torch_path=True)
+
 
 class RenderTest(unittest.TestCase):
     def setUp(self):
