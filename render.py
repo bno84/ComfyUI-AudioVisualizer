@@ -3,6 +3,7 @@ import logging
 import math
 import os
 import re
+import time
 from fractions import Fraction
 
 import av
@@ -27,9 +28,51 @@ AUDIO_CODECS = ("flac", "opus", "aac")
 DEFAULT_CRF = {"h265": 18, "h264": 22, "vp9": 20}
 COLOR = re.compile(r"(?:0x|#)?[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?")
 VIDEO_ENCODERS = {"h264": "libx264", "h265": "libx265", "vp9": "libvpx-vp9"}
+NVENC_ENCODERS = {"h264": "h264_nvenc", "h265": "hevc_nvenc"}
 AUDIO_ENCODERS = {"flac": "flac", "aac": "aac", "opus": "libopus"}
 CHUNK_SAMPLES = 1024
 LOG = logging.getLogger(__name__)
+_NVENC_FAILURES = {}         # (encoder, width, height) -> error, so each process warns once
+
+
+def _nvenc_options(quality):
+    # Constant-quality VBR without a bitrate cap; cq follows the CRF scale loosely.
+    return {"preset": "p4", "tune": "hq", "rc": "vbr", "cq": str(quality), "forced-idr": "1"}
+
+
+def _nvenc_encoder(codec, quality, width, height, fps, device):
+    """Return the NVENC encoder for this render, or None to use the software encoder.
+
+    NVENC needs NVIDIA's driver encoder library at runtime, which containers may not expose.
+    A one-frame probe at the output size finds that before rendering starts.
+    """
+    name = NVENC_ENCODERS.get(codec)
+    # cq 0 means automatic quality in NVENC, not lossless; ROCm builds also report "cuda" devices.
+    if name is None or quality == 0 or device.type != "cuda" or torch.version.cuda is None:
+        return None
+    key = (name, width, height)
+    if key in _NVENC_FAILURES:
+        return None
+    try:
+        context = av.CodecContext.create(name, "w")
+        context.width, context.height, context.pix_fmt = width, height, "yuv420p"
+        context.time_base, context.framerate = Fraction(1, fps), Fraction(fps)
+        context.bit_rate = 0
+        context.options = _nvenc_options(quality)
+        frame = av.VideoFrame(width, height, "yuv420p")
+        frame.pts, frame.time_base = 0, Fraction(1, fps)
+        context.encode(frame)
+        context.encode(None)
+    except (ValueError, OSError, av.error.FFmpegError) as error:
+        _nvenc_unavailable(key, error)
+        return None
+    return name
+
+
+def _nvenc_unavailable(key, error):
+    _NVENC_FAILURES[key] = error
+    LOG.warning("Audio Visualizer: %s is unavailable for %dx%d, encoding on the CPU instead: %s",
+                *key, error)
 
 
 def check_encoders(codec, audio_codec):
@@ -68,19 +111,24 @@ class _Audio:
         frame.sample_rate, frame.time_base, frame.pts = self.rate, Fraction(1, self.rate), position
         return frame
 
-def _streams(container, width, height, fps, codec, quality, audio_codec, bitrate, audio):
-    video = container.add_stream(VIDEO_ENCODERS[codec], rate=fps)
+def _streams(container, width, height, fps, codec, quality, audio_codec, bitrate, audio, encoder=None):
+    nvenc = encoder is not None
+    video = container.add_stream(encoder or VIDEO_ENCODERS[codec], rate=fps)
     video.width, video.height, video.pix_fmt = width, height, "yuv420p"
     video.codec_context.gop_size = fps * 10
     video.options = {"preset": "veryfast" if codec == "h264" else "slow",
                      "crf": str(quality), "forced-idr": "1"}
-    if codec == "vp9":
+    if nvenc:
+        video.bit_rate = 0
+        video.options = _nvenc_options(quality)
+    elif codec == "vp9":
         video.bit_rate = 0
         video.options = {"deadline": "good", "cpu-used": "2", "row-mt": "1", "crf": str(quality)}
         if quality == 0:
             video.options["lossless"] = "1"
     if codec == "h265":
         video.codec_context.codec_tag = "hvc1"
+    if codec == "h265" and not nvenc:
         video.options["x265-params"] = "log-level=warning:open-gop=0:min-keyint=1"
     encoder = av.Codec(AUDIO_ENCODERS[audio_codec], "w")
     rates = encoder.audio_rates
@@ -200,11 +248,12 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
         if on_frame:
             on_frame(shown, total)
 
-    def attempt(device):
+    def attempt(device, encoder):
         nonlocal shown
         shown = 0
         if on_frame:
             on_frame(0, total)
+        began, rendering = time.perf_counter(), [0.0]
 
         def analysis_progress(written, count):
             # Callback exceptions originate outside torch, even if they are RuntimeErrors.
@@ -214,6 +263,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
                 raise _ProgressError from error
 
         def renderer_call(fn, *args):
+            called = time.perf_counter()
             try:
                 return fn(*args)
             except _ProgressError as error:
@@ -223,29 +273,61 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
                     LOG.warning("Audio Visualizer GPU renderer failed, retrying on CPU: %s", error)
                     raise _RetryOnCPU from error
                 raise
+            finally:
+                rendering[0] += time.perf_counter() - called
 
         rendered = renderer_call(
             torch_render.render_frames, pixels, width, height, audio.data, audio.rate, av.AudioLayout(audio.layout),
             style, band_h, dot, fps, gain, color, glow, trail, vignette, fade_in, fade_out, stereo_mirror,
             stereo_gap, line_thickness, bar_count, device, frames, analysis_progress if on_frame else None)
+        analysis = rendering[0]
         try:
             _write(output, container, metadata, width, height, fps, codec, quality, audio_codec, bitrate,
-                   audio, frames, fade_in, renderer_call, rendered, on_frame, measure_units, total)
+                   audio, frames, fade_in, renderer_call, rendered, on_frame, measure_units, total, encoder)
+        except av.error.FFmpegError as error:
+            if encoder is None:
+                raise
+            raise _RetryWithoutNVENC from error
         finally:
             rendered.close()
+        elapsed = time.perf_counter() - began
+        LOG.info("Audio Visualizer: %d frames at %dx%d rendered on %s, encoded with %s in %.1f s "
+                 "(analysis %.1f s, rendering %.1f s, encoding and muxing %.1f s; %d CPUs available)",
+                 frames, width, height, device, encoder or VIDEO_ENCODERS[codec], elapsed, analysis,
+                 rendering[0] - analysis, elapsed - rendering[0], _cpu_count())
+
+    def run(device):
+        # NVENC does not depend on the render device, so a CPU retry still uses it.
+        encoder = _nvenc_encoder(codec, quality, width, height, fps, requested)
+        try:
+            attempt(device, encoder)
+            return
+        except _RetryWithoutNVENC as failure:
+            error = failure.__cause__
+        # Leave the exception scope before retrying, so the failed attempt can be released.
+        _nvenc_unavailable((encoder, width, height), error)
+        attempt(device, None)
 
     device = torch.device(device or "cpu")
     if device.type != "cuda":
         device = torch.device("cpu")
+    requested = device
     try:
-        attempt(device)
+        run(device)
     except _RetryOnCPU:
         pass
     else:
         return frames
     # Leave the exception scope before retrying, so failed GPU tensors can be released.
-    attempt(torch.device("cpu"))
+    run(torch.device("cpu"))
     return frames
+
+
+def _cpu_count():
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 0
 
 
 class _ProgressError(Exception):
@@ -256,8 +338,12 @@ class _RetryOnCPU(Exception):
     pass
 
 
+class _RetryWithoutNVENC(Exception):
+    pass
+
+
 def _write(output, format_name, metadata, width, height, fps, codec, quality, audio_codec, bitrate,
-           audio, frames, fade_in, renderer_call, rendered, on_frame, measure_units, total):
+           audio, frames, fade_in, renderer_call, rendered, on_frame, measure_units, total, encoder=None):
     # Reserve a random sibling with normal output permissions, respecting the umask.
     # mkstemp's owner-only mode would survive os.replace and break shared outputs.
     # Close the fd before PyAV opens it, including on Windows.
@@ -270,7 +356,8 @@ def _write(output, format_name, metadata, width, height, fps, codec, quality, au
                    else {"cues_to_front": "1"})
         with av.open(temporary, "w", format=format_name, options=options) as container:
             container.metadata.update(metadata or {})
-            video, sound = _streams(container, width, height, fps, codec, quality, audio_codec, bitrate, audio)
+            video, sound = _streams(container, width, height, fps, codec, quality, audio_codec, bitrate, audio,
+                                    encoder)
 
             def encode_audio(frame):
                 # AudioStream resamples to the encoder's sample format/rate.

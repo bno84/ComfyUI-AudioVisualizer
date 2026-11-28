@@ -402,6 +402,49 @@ class RenderTest(unittest.TestCase):
                 self.render(width=16, height=16, style="(none)", data=tone(.1), **options)
                 self.assertEqual(streams.call_args.args[7], expected)
 
+    def test_nvenc_is_only_probed_for_nvidia_h264_and_h265(self):
+        cuda = torch.device("cuda")
+        with patch.dict(R._NVENC_FAILURES, clear=True):
+            with patch.object(R.torch.version, "cuda", None):
+                self.assertIsNone(R._nvenc_encoder("h264", 22, 64, 64, 30, cuda))
+            with patch.object(R.torch.version, "cuda", "12.4"):
+                for codec, quality, device in [("vp9", 20, cuda), ("h264", 0, cuda),
+                                               ("h264", 22, torch.device("cpu"))]:
+                    self.assertIsNone(R._nvenc_encoder(codec, quality, 64, 64, 30, device))
+            self.assertEqual(R._NVENC_FAILURES, {})
+
+    def test_unavailable_nvenc_warns_once_and_uses_software(self):
+        cuda = torch.device("cuda")
+        with patch.object(R.torch.version, "cuda", "12.4"), patch.dict(R._NVENC_FAILURES, clear=True), \
+                patch.dict(R.NVENC_ENCODERS, {"h264": "missing_nvenc"}):
+            with self.assertLogs(R.LOG, "WARNING") as logs:
+                self.assertIsNone(R._nvenc_encoder("h264", 22, 64, 64, 30, cuda))
+            self.assertIn("missing_nvenc is unavailable for 64x64", logs.output[0])
+            with self.assertNoLogs(R.LOG, "WARNING"):
+                self.assertIsNone(R._nvenc_encoder("h264", 22, 64, 64, 30, cuda))
+
+    def test_nvenc_failure_while_encoding_retries_in_software(self):
+        encoders, original = [], R._streams
+
+        def streams(*args):
+            encoders.append(args[-1])
+            if args[-1] is not None:
+                raise av.error.FFmpegError(-1, "NVENC session failed")
+            return original(*args)
+
+        with patch.dict(R._NVENC_FAILURES, clear=True), \
+                patch.object(R, "_nvenc_encoder", return_value="h264_nvenc"), \
+                patch.object(R, "_streams", side_effect=streams), self.assertLogs(R.LOG, "INFO") as logs:
+            path, count = self.render(style="(none)", data=tone(.2))
+        self.assertEqual(encoders, ["h264_nvenc", None])
+        self.assertTrue(any("h264_nvenc is unavailable" in line and "NVENC session failed" in line
+                            for line in logs.output))
+        self.assertTrue(any(f"{count} frames at 640x144 rendered on cpu, encoded with libx264" in line
+                            for line in logs.output))
+        self.assertFalse(list(self.directory.glob(".audio-viz-*")))
+        with av.open(str(path)) as source:
+            self.assertEqual(len(list(source.decode(video=0))), count)
+
     def test_large_metadata_unicode_filename_and_post_fade_keyframe(self):
         metadata = {"workflow": '{"payload":"' + "x"*524288 + '"}', "prompt": "音楽 café\n#=;\\",
                     "title": "Neon Lane", "lyrics": "[verse]\nネオン"}

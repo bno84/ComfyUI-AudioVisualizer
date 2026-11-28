@@ -66,7 +66,9 @@ such as Dragon Player, show the title; VLC does not.
   rest of the audio.
 - **Codecs:** H.264 (default, CRF 22), H.265 (CRF 18), or VP9 (CRF 20, libvpx-vp9); FLAC (default), AAC
   (192 kbps), or Opus (192 kbps). H.264 uses the `veryfast` preset. VP9 uses
-  the `good` deadline, `cpu-used=2`, and row multithreading. Both are software encoders.
+  the `good` deadline, `cpu-used=2`, and row multithreading. On NVIDIA GPUs,
+  H.264 and H.265 encode with NVENC (preset `p4`, constant quality at the
+  selected CRF); otherwise they use the software encoders. VP9 is always software.
 - **Container:** MP4 (default, FastStart) or WebM. Choose VP9 + Opus for WebM;
   other combinations are rejected before rendering. WebM writes its seek index at the front.
 
@@ -76,7 +78,10 @@ The filename includes the style automatically, e.g.
 Torch measures the constant-Q spectrum and composites 8-bit YUV 4:2:0 frames
 in batches. The node uses the CUDA device selected by ComfyUI, including
 ROCm, or uses the CPU. A recognized GPU backend error restarts the render
-on the CPU. For long or wide renders, torch recomputes the spectrum during
+on the CPU. Before rendering, the node checks that NVENC can open at the
+output size; when it can't, or fails while encoding, the node logs a warning
+and encodes with x264 or x265 instead. Each render logs its device, encoder
+and the time spent on analysis, rendering and encoding. For long or wide renders, torch recomputes the spectrum during
 rendering when it would exceed the cache budget. The (none) style skips
 spectrum analysis.
 
