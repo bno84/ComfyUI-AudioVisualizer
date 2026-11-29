@@ -7,7 +7,7 @@ const source = (await readFile(new URL('../web/preview.js', import.meta.url), 'u
   .replace('class Preview {', 'export class Preview {')
   .replace('import { app } from "../../scripts/app.js";', 'const app = { registerExtension() {} };');
 const { bandLayout, mockLevels, draw, vignetteFactor, spectrumPanels, splineSegments, PREVIEW_CONTROLS, Preview, activeSource,
-  barLayout, fittedSize, cleanBarLimit, thinBarsWarning, outputSize, barCountWarning, drawBarCountOutline } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  barLayout, fittedSize, cleanBarLimit, thinBarsWarning, outputSize, barCountWarning } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
 test('the band sits where render.py puts it', () => {
   assert.deepEqual(bandLayout({ width: 1280, height: 720, bandHeight: 0.16, style: 'bars', dot: 12 }),
@@ -402,9 +402,8 @@ test('thin bars outline bar_count with the renderer warning as its tooltip', () 
   globalThis.devicePixelRatio = 1;
   try {
     widgets[0].value = 'bars';
-    const strokes = [];
-    const ctx = { save() {}, restore() {}, beginPath() {}, stroke() { strokes.push(this.strokeStyle); },
-      roundRect(...args) { this.rect = args; }, fill() { this.filled = this.fillStyle; } };
+    class Widget { getOutlineColor() { return '#666'; } get background_color() { return '#222'; } }
+    widgets[1] = Object.assign(new Widget(), widgets[1]);
     const preview = Object.create(Preview.prototype);
     preview.node = { ...node, inputs: [{ name: 'image' }], getInputNode() { return { imgs: [{ ...still, complete: true, src: 's' }] }; },
       setSize() {}, computeSize() { return [300, 400]; } };
@@ -413,15 +412,13 @@ test('thin bars outline bar_count with the renderer warning as its tooltip', () 
         beginPath() {}, rect() {}, clip() {}, fillRect() {} }; } };
     preview.update();
     assert.equal(widgets[1].tooltip, warning);
-    drawBarCountOutline(preview.node, ctx);
-    assert.deepEqual(ctx.rect, [15, 40, 270, 20, 10]);
-    assert.match(ctx.filled, /^rgba\(255, 138, 0/);
-    assert.equal(strokes.length, 1);
+    assert.equal(widgets[1].getOutlineColor(), '#ff8a00');
+    assert.equal(widgets[1].background_color, '#5a3200');
     widgets[1].value = 64;
     preview.update();
     assert.equal(widgets[1].tooltip, undefined);
-    drawBarCountOutline(preview.node, ctx);
-    assert.equal(strokes.length, 1);
+    assert.equal(widgets[1].getOutlineColor(), '#666');
+    assert.equal(widgets[1].background_color, '#222');
   } finally {
     globalThis.devicePixelRatio = previousRatio;
   }

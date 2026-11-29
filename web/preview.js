@@ -297,35 +297,27 @@ function draw(canvas, node, still) {
   return { width, height, band: band ?? null, panels };
 }
 
-// Outline bar_count and explain why in its tooltip; nothing is added to the
-// node, so its layout does not change. Vue nodes show the tooltip only.
-const WARNING_COLOR = "#ff8a00";
-const WARNING_FILL = "rgba(255, 138, 0, 0.22)";
+// Highlight bar_count and explain why in its tooltip; nothing is added to the
+// node, so its layout does not change. The widget paints its own outline and
+// background, so override those rather than drawing over it. Vue nodes show
+// the tooltip only.
+const WARNING_OUTLINE = "#ff8a00";
+const WARNING_BACKGROUND = "#5a3200";
 
 function markBarCount(node, warning) {
   const widget = node.widgets?.find((w) => w.name === "bar_count");
   if (!widget || (widget.audioVisualizerWarning ?? null) === warning) return;
   widget.audioVisualizerWarning = warning;
-  if (warning) widget.tooltip = warning;
-  else delete widget.tooltip;
+  if (warning) {
+    widget.tooltip = warning;
+    widget.getOutlineColor = () => WARNING_OUTLINE;
+    Object.defineProperty(widget, "background_color", { value: WARNING_BACKGROUND, configurable: true, writable: true });
+  } else {
+    delete widget.tooltip;
+    delete widget.getOutlineColor;
+    delete widget.background_color;
+  }
   node.setDirtyCanvas?.(true, false);
-}
-
-export function drawBarCountOutline(node, ctx) {
-  const widget = node.widgets?.find((w) => w.name === "bar_count");
-  const y = widget?.last_y ?? widget?.y;
-  if (!widget?.audioVisualizerWarning || widget.hidden || y == null) return;
-  const height = globalThis.LiteGraph?.NODE_WIDGET_HEIGHT ?? 20;
-  const margin = 15;
-  ctx.save();
-  ctx.strokeStyle = WARNING_COLOR;
-  ctx.fillStyle = WARNING_FILL;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.roundRect(margin, y, node.size[0] - 2 * margin, height, height / 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.restore();
 }
 
 class Preview {
@@ -392,7 +384,6 @@ app.registerExtension({
     nodeType.prototype.onDrawForeground = function (...args) {
       const result = onDrawForeground?.apply(this, args);
       this.audioVisualizerPreview?.update();
-      if (args[0]) drawBarCountOutline(this, args[0]);
       return result;
     };
   },
