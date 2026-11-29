@@ -391,7 +391,7 @@ test('thin bars outline bar_count with the renderer warning as its tooltip', () 
   const node = { widgets, size: [300, 400], setDirtyCanvas() {} };
   const warning = barCountWarning(node, still);
   assert.equal(warning, thinBarsWarning(400, 128, true));
-  assert.equal(warning, 'Warning: 128 bars are too thin to encode well. Use at most 99.');
+  assert.equal(warning, "Warning: too many bars for this width; they'll look uneven. Use at most 99.");
   widgets[1].value = 99;
   assert.equal(barCountWarning(node, still), null);
   widgets[0].value = 'dots';

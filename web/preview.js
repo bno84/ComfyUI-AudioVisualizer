@@ -57,7 +57,7 @@ export function cleanBarLimit(width, mirrored) {
 export function thinBarsWarning(width, count, mirrored) {
   const layout = barLayout(width, count, mirrored);
   if (!layout || layout.spacing >= CLEAN_SPACING) return null;
-  return `Warning: ${count} bars are too thin to encode well. Use at most ${cleanBarLimit(width, mirrored)}.`;
+  return `Warning: too many bars for this width; they'll look uneven. Use at most ${cleanBarLimit(width, mirrored)}.`;
 }
 
 // The band in image pixels, as render.py lays it out.
