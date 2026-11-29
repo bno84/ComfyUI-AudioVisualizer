@@ -8,7 +8,7 @@ const MARGIN = 6;          // torch_render.py: outer margin and largest gap betw
 const BOTTOM_MARGIN = 3;   // torch_render.py: gap below the band
 const PLACEHOLDER = [1280, 720];
 const CLEAN_SPACING = 4;   // torch_render.py: narrower spacing looks uneven in 4:2:0 video
-const FIT_LIMIT = 0.1;     // torch_render.py: fit_still removes at most this share of the width
+const FIT_LIMIT = 0.1;     // torch_render.py: optimize_size removes at most this share of the width
 const FIT_MIN_SPARE = 4;
 
 // torch_render.bar_layout: identical whole-pixel bars across one spectrum.
@@ -81,7 +81,7 @@ export function bandLayout({ width, height, bandHeight, style, dot, barCount = 6
   return { x: 0, y, w: width, h, columns, rows: 0, cell: width / columns };
 }
 
-export const PREVIEW_CONTROLS = ["style", "band_height", "dot_spacing", "color", "glow", "gain", "vignette", "stereo_mirror", "stereo_gap", "line_thickness", "bar_count", "fit_still"];
+export const PREVIEW_CONTROLS = ["style", "band_height", "dot_spacing", "color", "glow", "gain", "vignette", "stereo_mirror", "stereo_gap", "line_thickness", "bar_count", "optimize_size"];
 
 export function spectrumPanels(options, mirrored, gap) {
   if (!mirrored) return [{ band: bandLayout(options), origin: 0, direction: 1 }];
@@ -188,10 +188,10 @@ function value(node, name) {
   return node.widgets?.find((w) => w.name === name)?.value;
 }
 
-// The rendered video's size: the still's, unless fit_still downscales it for bars.
+// The rendered video's size: the still's, unless optimize_size downscales it for bars.
 export function outputSize(node, still) {
   const [width, height] = still ? [still.naturalWidth + (still.naturalWidth % 2), still.naturalHeight + (still.naturalHeight % 2)] : PLACEHOLDER;
-  if ((value(node, "style") ?? "bars") !== "bars" || !(value(node, "fit_still") ?? true)) return [width, height, false];
+  if ((value(node, "style") ?? "bars") !== "bars" || !(value(node, "optimize_size") ?? true)) return [width, height, false];
   const mirrored = value(node, "stereo_mirror") ?? false;
   const fitted = fittedSize(width, height, value(node, "bar_count") ?? 64, mirrored, mirrored ? value(node, "stereo_gap") ?? 0 : 0);
   return fitted ? [...fitted, true] : [width, height, false];

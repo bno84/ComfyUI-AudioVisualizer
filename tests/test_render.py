@@ -412,7 +412,7 @@ class RenderTest(unittest.TestCase):
                 if width >= count * 8:
                     self.assertGreaterEqual(before if mirrored else min(before, after), T.MARGIN)
 
-    def test_fit_still_only_downscales_until_bars_fill_the_band(self):
+    def test_optimize_size_only_downscales_until_bars_fill_the_band(self):
         self.assertEqual(T.fitted_size(800, 1028, 42, True, 0), (766, 984))
         for width, height, count, mirrored, gap in [(800, 1028, 42, True, 0), (1120, 1440, 42, True, 0),
                                                     (1920, 1080, 64, False, 0), (1280, 720, 64, False, 0),
@@ -433,20 +433,20 @@ class RenderTest(unittest.TestCase):
         self.assertIsNone(T.fitted_size(640, 360, 8, False, 0))
         self.assertIsNone(T.fitted_size(800, 1028, 128, True, 0))
 
-    def test_fit_still_resizes_the_video_and_reports_it(self):
-        for fit, size in ((True, (766, 984)), (False, (800, 1028))):
-            with self.subTest(fit=fit):
+    def test_optimize_size_resizes_the_video_and_reports_it(self):
+        for optimize, size in ((True, (766, 984)), (False, (800, 1028))):
+            with self.subTest(optimize=optimize):
                 report = {}
                 path, _ = self.render(width=800, height=1028, data=tone(.2), bar_count=42, stereo_mirror=True,
-                                      fit_still=fit, report=report)
+                                      optimize_size=optimize, report=report)
                 with av.open(str(path)) as source:
                     stream = source.streams.video[0]
                     self.assertEqual((stream.width, stream.height), size)
                 self.assertEqual((report["width"], report["height"]), size)
                 notes = [note for note in report["notes"] if "downscaled" in note]
-                self.assertEqual(len(notes), int(fit))
+                self.assertEqual(len(notes), int(optimize))
         report = {}
-        self.render(width=640, height=360, data=tone(.2), fit_still=True, style="dots", report=report)
+        self.render(width=640, height=360, data=tone(.2), optimize_size=True, style="dots", report=report)
         self.assertEqual((report["width"], report["height"]), (640, 360))
 
     def test_thin_bars_are_rendered_with_a_warning(self):

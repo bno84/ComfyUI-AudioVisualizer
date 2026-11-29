@@ -374,11 +374,11 @@ test('mock bars use the renderer layout and fitted size', () => {
   assert.equal(cleanBarLimit(400, true), 98);
 });
 
-test('fit_still sizes the mock like the render, only for bars', () => {
+test('optimize_size sizes the mock like the render, only for bars', () => {
   const still = { naturalWidth: 800, naturalHeight: 1028 };
   const node = (widgets) => ({ widgets: Object.entries(widgets).map(([name, value]) => ({ name, value })) });
   assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 42, stereo_mirror: true }), still), [766, 984, true]);
-  assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 42, stereo_mirror: true, fit_still: false }), still), [800, 1028, false]);
+  assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 42, stereo_mirror: true, optimize_size: false }), still), [800, 1028, false]);
   assert.deepEqual(outputSize(node({ style: 'dots', bar_count: 42, stereo_mirror: true }), still), [800, 1028, false]);
   assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 42 }), { naturalWidth: 799, naturalHeight: 1027 }),
     [...fittedSize(800, 1028, 42, false, 0), true]);

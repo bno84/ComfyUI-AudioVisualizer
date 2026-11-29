@@ -13,7 +13,7 @@ const initial = {
   enabled: true, filename_prefix: 'video/song_visualizer', style: 'bars', bar_count: 64, line_thickness: 2, stereo_mirror: false, stereo_gap: 0, dot_spacing: 17,
   color: '#9750c4', band_height: 0.35, gain: 1.3, glow: 0, trail: 0, vignette: 0, fade_in: 1.5, fade_out: 2.5, fps: 60, start: 0, duration: 0,
   container: 'mp4', video_codec: 'h264', h265_crf: 18, h264_crf: 22, vp9_crf: 20, audio_codec: 'flac',
-  aac_bitrate: 192, opus_bitrate: 192, crf: -1, fit_still: true,
+  aac_bitrate: 192, opus_bitrate: 192, crf: -1, optimize_size: true,
 };
 class Node {
   constructor() {
@@ -42,13 +42,13 @@ const change = (node, name, value) => {
 test('three unlabeled groups, with dot spacing and codec controls beside their selector', () => {
   const node = new Node();
   assert.deepEqual(node.widgets.filter(w => !w.hidden).map(w => w.name), [
-    'enabled', 'filename_prefix', 'style', 'bar_count', 'fit_still', 'stereo_mirror', 'color', 'band_height', 'gain', 'glow', 'trail', 'vignette', 'fade_in', 'fade_out',
+    'enabled', 'filename_prefix', 'style', 'bar_count', 'optimize_size', 'stereo_mirror', 'color', 'band_height', 'gain', 'glow', 'trail', 'vignette', 'fade_in', 'fade_out',
     '__separator_fps', 'fps', 'start', 'duration', '__separator_container',
     'container', 'video_codec', 'h264_crf', 'audio_codec',
   ]);
   change(node, 'style', 'dots');
   assert.equal(widget(node, 'dot_spacing').hidden, undefined);
-  assert.equal(widget(node, 'fit_still').hidden, true);
+  assert.equal(widget(node, 'optimize_size').hidden, true);
   assert.ok(!widget(node, 'dot_spacing').hidden);
   change(node, 'audio_codec', 'aac');
   assert.equal(widget(node, 'aac_bitrate').value, 192);
@@ -102,21 +102,29 @@ test('named widget orders survive reordering, renamed controls, and save/reload'
   assert.deepEqual(values(copy), values(node));
 });
 
-test('workflows saved before fit_still turn it on; an explicit off survives save/reload', () => {
-  const order = Object.keys(initial).filter(name => name !== 'fit_still');
+test('workflows saved before optimize_size turn it on; an explicit off survives save/reload', () => {
+  const order = Object.keys(initial).filter(name => name !== 'optimize_size');
   const node = new Node();
-  widget(node, 'fit_still').value = false;
+  widget(node, 'optimize_size').value = false;
   node.configure({ properties: { sdcpp_audio_visualizer_widget_order: order },
     widgets_values: order.map(name => initial[name]) });
-  assert.equal(widget(node, 'fit_still').value, true);
-  change(node, 'fit_still', false);
+  assert.equal(widget(node, 'optimize_size').value, true);
+  change(node, 'optimize_size', false);
   const saved = node.serialize();
   const names = saved.properties.sdcpp_audio_visualizer_widget_order;
-  assert.equal(names.indexOf('fit_still'), names.indexOf('bar_count') + 1);
+  assert.equal(names.indexOf('optimize_size'), names.indexOf('bar_count') + 1);
   const copy = new Node();
   copy.configure(saved);
-  assert.equal(widget(copy, 'fit_still').value, false);
+  assert.equal(widget(copy, 'optimize_size').value, false);
   assert.deepEqual(values(copy), values(node));
+});
+
+test('local workflows saved with fit_still keep the value as optimize_size', () => {
+  const order = Object.keys(initial).map(name => name === 'optimize_size' ? 'fit_still' : name);
+  const node = new Node();
+  node.configure({ properties: { sdcpp_audio_visualizer_widget_order: order },
+    widgets_values: order.map(name => name === 'fit_still' ? false : initial[name]) });
+  assert.equal(widget(node, 'optimize_size').value, false);
 });
 
 test('separators follow current width and ignore a stale widget width', () => {

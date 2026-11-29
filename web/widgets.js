@@ -41,7 +41,7 @@ export function updateWidgets(node) {
   for (const [name, visible] of [
     ...["color", "band_height", "gain", "glow", "trail", "stereo_mirror"].map(name => [name, !["(none)", "none"].includes(value("style"))]),
     ["bar_count", value("style") === "bars"],
-    ["fit_still", value("style") === "bars"],
+    ["optimize_size", value("style") === "bars"],
     ["line_thickness", value("style") === "spline"],
     ["stereo_gap", value("stereo_mirror") && !["(none)", "none"].includes(value("style"))],
     ["dot_spacing", value("style") === "dots"],
@@ -89,10 +89,10 @@ app.registerExtension({
         const result = previous?.apply(this, args);
         if (hook === "onNodeCreated") {
           defaults.set(this, Object.fromEntries(this.widgets.map((w) => [w.name, w.value])));
-          // fit_still is optional for older API prompts; show it beside bar_count.
-          const fit = this.widgets.findIndex((w) => w.name === "fit_still");
-          if (fit >= 0) {
-            const [widget] = this.widgets.splice(fit, 1);
+          // optimize_size is optional for older API prompts; show it beside bar_count.
+          const optimize = this.widgets.findIndex((w) => w.name === "optimize_size");
+          if (optimize >= 0) {
+            const [widget] = this.widgets.splice(optimize, 1);
             this.widgets.splice(this.widgets.findIndex((w) => w.name === "bar_count") + 1, 0, widget);
           }
           addSeparator(this, "fps");
@@ -104,7 +104,7 @@ app.registerExtension({
           const values = { ...defaults.get(this) };
           data.widgets_values?.forEach((value, index) => {
             const name = order[index];
-            const renamed = { codec: "video_codec", audio_bitrate: "opus_bitrate", dot: "dot_spacing" };
+            const renamed = { codec: "video_codec", audio_bitrate: "opus_bitrate", dot: "dot_spacing", fit_still: "optimize_size" };
             if (name) values[renamed[name] ?? name] = value;
           });
           if (data.widgets_values?.length && !order.includes(MEASURED_GAIN_SINCE)) {

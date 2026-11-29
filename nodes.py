@@ -100,7 +100,7 @@ class AudioVisualizer:
             # Optional so API prompts saved before it still validate; the
             # frontend shows it beside bar_count.
             "optional": {
-                "fit_still": ("BOOLEAN", {"default": True, "tooltip": "Downscales the still if needed, so identical bars fill the band. Otherwise the leftover width becomes extra outer margin. Removes at most 10% of the width."}),
+                "optimize_size": ("BOOLEAN", {"default": True, "tooltip": "Downscales the still if needed, so identical bars fill the band. Otherwise the leftover width becomes extra outer margin. Removes at most 10% of the width."}),
                 "image": ("IMAGE", {"lazy": True, "tooltip": "the still; sets the video size, odd sides +1px "
                                                              "(first image of a batch). Unconnected or bypassed: "
                                                              "the pack's default still, 1280x720"}),
@@ -134,7 +134,7 @@ class AudioVisualizer:
             band_height=R.DEFAULT_BAND, vignette=R.DEFAULT_VIGNETTE,
             fade_in=R.DEFAULT_FADE_IN, fade_out=R.DEFAULT_FADE_OUT, title="", artist="", comment="", lyrics="",
             container="mp4", vp9_crf=20, stereo_mirror=False, stereo_gap=0, line_thickness=2.0, bar_count=64,
-            image=None, fit_still=True):
+            image=None, optimize_size=True):
         if not enabled:
             return {"ui": {}, "result": (ExecutionBlocker(None), "Audio Visualizer disabled: nothing rendered.")}
         import comfy.model_management as mm
@@ -176,7 +176,7 @@ class AudioVisualizer:
                  start=start, duration=duration,
                  fps=fps, aac_bitrate=aac_bitrate, h264_crf=h264_crf, h265_crf=h265_crf, metadata=metadata, on_frame=on_frame,
                  band_height=band_height, vignette=vignette, fade_in=fade_in, fade_out=fade_out,
-                 container=container, vp9_crf=vp9_crf, stereo_mirror=stereo_mirror, stereo_gap=stereo_gap, line_thickness=line_thickness, bar_count=bar_count, fit_still=fit_still,
+                 container=container, vp9_crf=vp9_crf, stereo_mirror=stereo_mirror, stereo_gap=stereo_gap, line_thickness=line_thickness, bar_count=bar_count, optimize_size=optimize_size,
                  device=device if device.type == "cuda" else "cpu", report=report)
         text = f"Audio Visualizer {VERSION}\n{R.format_report(report)}"
         return {"ui": {"images": [{"filename": file, "subfolder": subfolder, "type": "output"}], "animated": (True,)},

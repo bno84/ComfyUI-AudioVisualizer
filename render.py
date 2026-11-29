@@ -161,7 +161,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
            start=0.0, duration=0.0, fps=60, aac_bitrate=192, h264_crf=22, h265_crf=18, metadata=None, on_frame=None,
            band_height=DEFAULT_BAND, vignette=DEFAULT_VIGNETTE,
            fade_in=DEFAULT_FADE_IN, fade_out=DEFAULT_FADE_OUT, container="mp4", vp9_crf=20, stereo_mirror=False, stereo_gap=0, line_thickness=2.0, bar_count=64, device=None,
-           report=None, fit_still=False):
+           report=None, optimize_size=False):
     """Render MP4 or WebM using torch on the selected device. Inputs remain rgb24 and interleaved f32le bytes.
 
     band_height is the band's fraction of image height (0.1 to 0.9). gain 1.0
@@ -172,7 +172,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     each lasting 0 to 3 seconds; zero disables the corresponding fade.
     Progress/cancellation callbacks run during measurement and encoding. Return the frame count.
     A report dict, when given, receives the device, encoder, fallbacks and timings; see format_report.
-    fit_still downscales the still for bars, by at most 10% of its width, so identical bars fill the band.
+    optimize_size downscales the still for bars, by at most 10% of its width, so identical bars fill the band.
     """
     if container not in CONTAINERS:
         raise ValueError(f"unknown container {container!r}")
@@ -190,7 +190,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     if width <= 0 or height <= 0 or width % 2 or height % 2:
         raise ValueError(f"image is {width}x{height}: yuv420p needs a positive even width and height")
     notes = []
-    if (fit_still and style == "bars" and isinstance(bar_count, int) and 8 <= bar_count <= 256
+    if (optimize_size and style == "bars" and isinstance(bar_count, int) and 8 <= bar_count <= 256
             and isinstance(stereo_gap, int) and stereo_gap >= 0 and len(pixels) == width * height * 3):
         fitted = torch_render.fitted_size(width, height, bar_count, stereo_mirror, stereo_gap)
         if fitted:
