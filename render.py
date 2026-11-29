@@ -271,8 +271,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
             on_frame(0, total)
         began, rendering, cpu_began = time.perf_counter(), [0.0], time.process_time()
         timings = {"composition": 0.0}
-        if device.type == "cuda":
-            torch.cuda.reset_peak_memory_stats(device)
+        _gpu_memory(device, reset=True)
 
         def analysis_progress(written, count):
             # Callback exceptions originate outside torch, even if they are RuntimeErrors.
@@ -313,8 +312,8 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
             rendered.close()
         elapsed = time.perf_counter() - began
         cuda = device.type == "cuda"
-        report.update(device=str(device), gpu=torch.cuda.get_device_name(device) if cuda else None,
-                      gpu_peak=torch.cuda.max_memory_allocated(device) if cuda else None,
+        report.update(device=str(device), gpu=_gpu_name(device) if cuda else None,
+                      gpu_peak=_gpu_memory(device),
                       encoder=encoder or VIDEO_ENCODERS[codec], encoder_settings=_encoder_settings(codec, encoder),
                       before=began - started, analysis=analysis, waiting=rendering[0] - analysis,
                       attempt=elapsed, cpu_time=time.process_time() - cpu_began,
@@ -401,6 +400,26 @@ def format_report(report):
     lines.append("Fallbacks: none" if not report["fallbacks"] else "Fallbacks:")
     lines += [f"  - {text}" for text in report["fallbacks"]]
     return "\n".join(lines)
+
+
+def _gpu_memory(device, reset=False):
+    """Peak GPU memory in bytes, best effort: the report must never break a render."""
+    if device.type != "cuda":
+        return None
+    try:
+        if reset:
+            torch.cuda.reset_peak_memory_stats(device)
+            return None
+        return torch.cuda.max_memory_allocated(device)
+    except Exception:
+        return None
+
+
+def _gpu_name(device):
+    try:
+        return torch.cuda.get_device_name(device)
+    except Exception:
+        return None
 
 
 def _encoder_settings(codec, encoder):
