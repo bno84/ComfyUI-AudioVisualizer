@@ -100,7 +100,7 @@ class AudioVisualizer:
             # Optional so API prompts saved before it still validate; the
             # frontend shows it beside bar_count.
             "optional": {
-                "fit_still": ("BOOLEAN", {"default": True, "tooltip": "Downscale the still slightly, by at most 10% of its width, so identical bars fill the band without extra margins. Never upscales. Off keeps the still's size and centers the bars."}),
+                "fit_still": ("BOOLEAN", {"default": True, "tooltip": "Downscales the still if needed, so identical bars fill the band. Otherwise the leftover width becomes extra outer margin. Removes at most 10% of the width."}),
                 "image": ("IMAGE", {"lazy": True, "tooltip": "the still; sets the video size, odd sides +1px "
                                                              "(first image of a batch). Unconnected or bypassed: "
                                                              "the pack's default still, 1280x720"}),

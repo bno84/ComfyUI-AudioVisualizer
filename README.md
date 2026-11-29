@@ -143,9 +143,10 @@ chroma subsampling. Mirrored spectra use even gaps and keep half a gap on each
 side of the center, so the center gap matches the others. Unused width goes to
 the outer margins.
 
-`fit_still` (on by default, shown for bars) downscales the still so the bars
-fill the band exactly. It never upscales, removes at most 10% of the width,
-keeps the aspect ratio and skips spare widths under 4 pixels. The output video
+`fit_still` (on by default, shown for bars) downscales the still if needed,
+so identical bars fill the band. Otherwise the leftover width becomes extra
+outer margin. It removes at most 10% of the width, keeps the aspect ratio and
+skips spare widths under 4 pixels. The output video
 then has the fitted size, and the mock's caption shows it. Turn it off to keep
 the still's size; the bars are then centered with wider outer margins.
 
