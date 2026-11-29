@@ -3,7 +3,6 @@ import logging
 import math
 import os
 import functools
-import platform
 import re
 import time
 from fractions import Fraction
@@ -429,7 +428,9 @@ def _encoder_settings(codec, encoder):
             "vp9": "good deadline, cpu-used 2, row multithreading"}[codec]
 
 
+@functools.cache
 def _cpu_model():
+    # Never start a subprocess (as the platform module's processor lookup does on macOS and Windows).
     try:
         with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as info:
             for line in info:
@@ -437,7 +438,7 @@ def _cpu_model():
                     return line.split(":", 1)[1].strip()
     except OSError:
         pass
-    return platform.processor() or None
+    return os.environ.get("PROCESSOR_IDENTIFIER") or None
 
 
 def _cpu_text(report):
