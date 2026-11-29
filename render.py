@@ -430,7 +430,8 @@ def _encoder_settings(codec, encoder):
 
 @functools.cache
 def _cpu_model():
-    # Never start a subprocess (as the platform module's processor lookup does on macOS and Windows).
+    # Linux only: no subprocesses (the platform module starts one on macOS) and no
+    # environment lookups (the registry's scanner flags those).
     try:
         with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as info:
             for line in info:
@@ -438,7 +439,7 @@ def _cpu_model():
                     return line.split(":", 1)[1].strip()
     except OSError:
         pass
-    return os.environ.get("PROCESSOR_IDENTIFIER") or None
+    return None
 
 
 def _cpu_text(report):
