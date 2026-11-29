@@ -7,6 +7,7 @@ const NODE = "AudioVisualizer";
 const MAX_GAP = 6;         // torch_render.py: largest gap between bars
 const BOTTOM_MARGIN = 3;   // torch_render.py: gap below the band
 const PLACEHOLDER = [1280, 720];
+const DEFAULT_BAR_COUNT = 71; // render.py
 const CLEAN_SPACING = 4;   // torch_render.py: narrower spacing looks uneven in 4:2:0 video
 const FIT_LIMIT = 0.1;     // torch_render.py: optimize_size removes at most this share of the width
 const FIT_MIN_SPARE = 4;
@@ -62,7 +63,7 @@ export function thinBarsWarning(width, count, mirrored) {
 }
 
 // The band in image pixels, as render.py lays it out.
-export function bandLayout({ width, height, bandHeight, style, dot, barCount = 64, mirrored = false }) {
+export function bandLayout({ width, height, bandHeight, style, dot, barCount = DEFAULT_BAR_COUNT, mirrored = false }) {
   if (["(none)", "none"].includes(style)) return null;
   const h = 2 * Math.round((height * bandHeight) / 2);   // showcqt needs an even height
   const y = height - h - BOTTOM_MARGIN;
@@ -193,7 +194,7 @@ export function outputSize(node, still) {
   const [width, height] = still ? [still.naturalWidth + (still.naturalWidth % 2), still.naturalHeight + (still.naturalHeight % 2)] : PLACEHOLDER;
   if ((value(node, "style") ?? "bars") !== "bars" || !(value(node, "optimize_size") ?? true)) return [width, height, false];
   const mirrored = value(node, "stereo_mirror") ?? false;
-  const fitted = fittedSize(width, height, value(node, "bar_count") ?? 64, mirrored, mirrored ? value(node, "stereo_gap") ?? 0 : 0);
+  const fitted = fittedSize(width, height, value(node, "bar_count") ?? DEFAULT_BAR_COUNT, mirrored, mirrored ? value(node, "stereo_gap") ?? 0 : 0);
   return fitted ? [...fitted, true] : [width, height, false];
 }
 
@@ -203,13 +204,13 @@ export function barCountWarning(node, still) {
   const [width] = outputSize(node, still);
   const mirrored = value(node, "stereo_mirror") ?? false;
   const part = mirrored ? Math.floor((width - (value(node, "stereo_gap") ?? 0)) / 2) : width;
-  return thinBarsWarning(part, value(node, "bar_count") ?? 64, mirrored);
+  return thinBarsWarning(part, value(node, "bar_count") ?? DEFAULT_BAR_COUNT, mirrored);
 }
 
 function draw(canvas, node, still) {
   const [width, height] = outputSize(node, still);
   const style = value(node, "style") ?? "bars";
-  const options = { width, height, style, bandHeight: value(node, "band_height") ?? 0.35, dot: value(node, "dot_spacing") ?? 17, barCount: value(node, "bar_count") ?? 64 };
+  const options = { width, height, style, bandHeight: value(node, "band_height") ?? 0.35, dot: value(node, "dot_spacing") ?? 17, barCount: value(node, "bar_count") ?? DEFAULT_BAR_COUNT };
   const panels = spectrumPanels(options, value(node, "stereo_mirror") ?? false, value(node, "stereo_gap") ?? 0);
   const band = panels[0]?.band;
   const scale = canvas.width / width;

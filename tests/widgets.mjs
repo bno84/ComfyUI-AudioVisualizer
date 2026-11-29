@@ -10,8 +10,8 @@ await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64
 delete globalThis.__audioVisualizerTestApp;
 
 const initial = {
-  enabled: true, filename_prefix: 'video/song_visualizer', style: 'bars', bar_count: 64, line_thickness: 2, stereo_mirror: false, stereo_gap: 0, dot_spacing: 17,
-  color: '#9750c4', band_height: 0.35, gain: 1.3, glow: 0, trail: 0, vignette: 0, fade_in: 1.5, fade_out: 2.5, fps: 60, start: 0, duration: 0,
+  enabled: true, filename_prefix: 'video/song_visualizer', style: 'bars', bar_count: 71, line_thickness: 2, stereo_mirror: false, stereo_gap: 0, dot_spacing: 17,
+  color: '#9750c4', band_height: 0.35, gain: 1.3, glow: 0, trail: 0, vignette: 0, fade_in: 0.5, fade_out: 1, fps: 60, start: 0, duration: 0,
   container: 'mp4', video_codec: 'h264', h265_crf: 18, h264_crf: 22, vp9_crf: 20, audio_codec: 'flac',
   aac_bitrate: 192, opus_bitrate: 192, crf: -1, optimize_size: true,
 };
@@ -65,8 +65,9 @@ test('original positional workflows migrate values and explicit CRF, including z
   const node = new Node();
   node.configure({ widgets_values: [false, 'audio/old', 'dots', 12, '#9750c4', 24, 0.2, 0.3,
     'h264', 0, 'opus', 160, 2, 8] });
-  assert.deepEqual(values(node), { ...initial, enabled: false, filename_prefix: 'audio/old',
-    style: 'dots', color: '#9750c4', dot_spacing: 24, glow: 0.2, trail: 0.3,
+  // Positional workflows predate bar_count and fades: keep their former fixed values.
+  assert.deepEqual(values(node), { ...initial, enabled: false, filename_prefix: 'audio/old', bar_count: 64,
+    fade_in: 1.5, fade_out: 2.5, style: 'dots', color: '#9750c4', dot_spacing: 24, glow: 0.2, trail: 0.3,
     video_codec: 'h264', h264_crf: 0, audio_codec: 'opus', opus_bitrate: 160, start: 2, duration: 8 });
   const copy = new Node();
   copy.configure(node.serialize());
@@ -183,7 +184,7 @@ test('workflows without fade controls retain the original fade durations', () =>
     widgets_values: order.map(name => initial[name]) });
   assert.equal(widget(node, 'fade_in').value, 1.5);
   assert.equal(widget(node, 'fade_out').value, 2.5);
-  assert.deepEqual(values(node), initial);
+  assert.deepEqual(values(node), { ...initial, fade_in: 1.5, fade_out: 2.5 });
 });
 
 test('saved none style migrates to (none)', () => {

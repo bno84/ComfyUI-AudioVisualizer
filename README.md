@@ -64,8 +64,8 @@ such as Dragon Player, show the title; VLC does not.
   rendering. The spectrum shape is made up; only the real render uses the
   audio.
 - **Fades:** visual fade-in and fade-out from/to black, each 0–3 seconds.
-  Zero disables the fade. Defaults are 1.5 seconds in and 2.5 seconds out,
-  including for older workflows. Fades are capped at the rendered duration
+  Zero disables the fade. Defaults are 0.5 seconds in and 1 second out.
+  Workflows saved before the fade controls keep 1.5 and 2.5 seconds. Fades are capped at the rendered duration
   for short clips and can overlap. Audio is unchanged.
 - **Timing:** 30/60 FPS, start, and duration in seconds. Duration 0 uses the
   rest of the audio.
@@ -130,8 +130,8 @@ stronger halos. The blur radius stays fixed at sigma 5 output pixels;
 Existing trail and glow controls apply to all styles. Their decay, blur and
 color behavior are unchanged. Existing workflows default to mirroring off.
 
-For `bars`, `bar_count` selects 8–256 bars (default 64), per side when stereo
-mirroring is enabled. Each spectrum needs at least `2 * bar_count + 2` output
+For `bars`, `bar_count` selects 8–256 bars (default 71, which fills the default 1280×720 still), per side when stereo
+mirroring is enabled. Workflows saved before `bar_count` existed keep 64 bars. Each spectrum needs at least `2 * bar_count + 2` output
 pixels of width. The mock uses the same count and spacing. Other styles keep
 their existing frequency resolution.
 

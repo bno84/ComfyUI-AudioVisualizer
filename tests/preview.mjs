@@ -11,7 +11,7 @@ const { bandLayout, mockLevels, draw, vignetteFactor, spectrumPanels, splineSegm
 
 test('the band sits where render.py puts it', () => {
   assert.deepEqual(bandLayout({ width: 1280, height: 720, bandHeight: 0.16, style: 'bars', dot: 12 }),
-    { x: 0, y: 720 - 116 - 3, w: 1280, h: 116, columns: 64, rows: 0, cell: 19, left: 34, bar: 14 });
+    { x: 0, y: 720 - 116 - 3, w: 1280, h: 116, columns: 71, rows: 0, cell: 18, left: 3, bar: 13 });
   assert.deepEqual(bandLayout({ width: 1280, height: 720, bandHeight: 0.2, style: 'dots', dot: 12 }),
     { x: 0, y: 720 - 144 - 3, w: 1280, h: 144, columns: 106, rows: 12, cell: 1280 / 106, rowHeight: 12, radius: 12 * 0.4 });
 });
@@ -179,7 +179,7 @@ test('mock draws two reflected spectra and switches spline to cubic curves', () 
       assert.equal(bars.length, 0);
       assert.equal(arcs.length, 0);
       assert.deepEqual(curves.slice(0, 63), curves.slice(63));
-    } else if (style === 'bars') assert.equal(bars.length, 128);
+    } else if (style === 'bars') assert.equal(bars.length, 142);
     else assert.ok(arcs.length > 0);
   }
 });

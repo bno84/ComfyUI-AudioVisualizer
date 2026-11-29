@@ -6,6 +6,8 @@ const defaults = new WeakMap();
 const ORDER_KEY = "sdcpp_audio_visualizer_widget_order";
 // Before band_height existed, gain was showcqt's raw volume; it now scales the measured loudest moment.
 const MEASURED_GAIN_SINCE = "band_height";
+// Fixed values before these controls existed; their defaults have changed since.
+const FORMER_FIXED = { fade_in: 1.5, fade_out: 2.5, bar_count: 64 };
 const LEGACY_ORDER = [
   "enabled", "filename_prefix", "style", "gain", "color", "dot", "glow", "trail",
   "codec", "crf", "audio_codec", "audio_bitrate", "start", "duration", "fps",
@@ -112,6 +114,11 @@ app.registerExtension({
               console.info(`Audio visualizer: gain ${values.gain} was a raw volume; now ${defaults.get(this).gain} scales the measured loudest moment.`);
             }
             values.gain = defaults.get(this).gain;
+          }
+          if (data.widgets_values?.length) {
+            for (const [name, former] of Object.entries(FORMER_FIXED)) {
+              if (!order.includes(name)) values[name] = former;
+            }
           }
           if (values.style === "none") values.style = "(none)";
           for (const widget of this.widgets) {

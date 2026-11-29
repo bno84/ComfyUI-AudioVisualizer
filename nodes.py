@@ -50,7 +50,7 @@ class AudioVisualizer:
                                                                     "output; image and audio aren't requested"}),
                 "filename_prefix": ("STRING", {"default": "video/song_visualizer"}),
                 "style": (list(R.STYLES), {"tooltip": "bars: adjustable bar count. dots: LED matrix. spline: smooth spectrum line. (none): still image and audio only"}),
-                "bar_count": ("INT", {"default": 64, "min": 8, "max": 256, "tooltip": "Number of bars per spectrum (per side with stereo mirroring). Needs at least two output pixels per bar plus margins; bars under four pixels apart look uneven in video."}),
+                "bar_count": ("INT", {"default": R.DEFAULT_BAR_COUNT, "min": 8, "max": 256, "tooltip": "Number of bars per spectrum (per side with stereo mirroring). Needs at least two output pixels per bar plus margins; bars under four pixels apart look uneven in video."}),
                 "line_thickness": ("FLOAT", {"default": 2.0, "min": 1.0, "max": 32.0, "step": 0.5, "tooltip": "Spline stroke thickness in output-image pixels."}),
                 "stereo_mirror": ("BOOLEAN", {"default": False, "tooltip": "Left/right channels mirrored horizontally; bass outside, treble toward the center. Mono repeats."}),
                 "stereo_gap": ("INT", {"default": 0, "min": 0, "max": 8192, "tooltip": "Center gap in pixels; each half needs at least 128 pixels."}),
@@ -133,7 +133,7 @@ class AudioVisualizer:
             video_codec="h264", opus_bitrate=192, dot_spacing=17, codec=None, audio_bitrate=None, dot=None,
             band_height=R.DEFAULT_BAND, vignette=R.DEFAULT_VIGNETTE,
             fade_in=R.DEFAULT_FADE_IN, fade_out=R.DEFAULT_FADE_OUT, title="", artist="", comment="", lyrics="",
-            container="mp4", vp9_crf=20, stereo_mirror=False, stereo_gap=0, line_thickness=2.0, bar_count=64,
+            container="mp4", vp9_crf=20, stereo_mirror=False, stereo_gap=0, line_thickness=2.0, bar_count=R.DEFAULT_BAR_COUNT,
             image=None, optimize_size=True):
         if not enabled:
             return {"ui": {}, "result": (ExecutionBlocker(None), "Audio Visualizer disabled: nothing rendered.")}
