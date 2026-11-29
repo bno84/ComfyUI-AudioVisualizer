@@ -75,10 +75,11 @@ def bar_layout(width, count, mirrored):
     left + k*spacing, and `spare` is the width left beyond the outer margins.
     Spacing below six pixels is even, so every bar has the same chroma
     alignment. Mirrored spectra end half a gap before their inner (right)
-    edge. Outer margins shrink below six pixels only when the bars need it.
+    edge. Outer margins match the band's bottom margin and shrink only when
+    the bars need it.
     Return None when the spectrum cannot hold two pixels per bar.
     """
-    for edge in range(MARGIN, -1, -1):
+    for edge in range(BOTTOM_MARGIN, -1, -1):
         avail = width - edge * (1 if mirrored else 2)
         for spacing in range((avail + MAX_GAP) // count, 1, -1):
             if spacing < 6 and spacing % 2:

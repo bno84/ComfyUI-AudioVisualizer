@@ -4,7 +4,7 @@ import { app } from "../../scripts/app.js";
 // vignette and band layout, and a made-up spectrum whose loudest bar is `gain`
 // times the band height. It checks placement, not the audio.
 const NODE = "AudioVisualizer";
-const MARGIN = 6;          // torch_render.py: outer margin and largest gap between bars
+const MAX_GAP = 6;         // torch_render.py: largest gap between bars
 const BOTTOM_MARGIN = 3;   // torch_render.py: gap below the band
 const PLACEHOLDER = [1280, 720];
 const CLEAN_SPACING = 4;   // torch_render.py: narrower spacing looks uneven in 4:2:0 video
@@ -14,14 +14,14 @@ const FIT_MIN_SPARE = 4;
 // torch_render.bar_layout: identical whole-pixel bars across one spectrum.
 function barGap(spacing, mirrored) {
   if (spacing < 4) return 1;
-  if (mirrored) return Math.min(MARGIN, 2 * Math.floor((spacing + 4) / 8));
-  return spacing >= 6 ? Math.min(MARGIN, Math.floor((spacing + 2) / 4)) : 1;
+  if (mirrored) return Math.min(MAX_GAP, 2 * Math.floor((spacing + 4) / 8));
+  return spacing >= 6 ? Math.min(MAX_GAP, Math.floor((spacing + 2) / 4)) : 1;
 }
 
 export function barLayout(width, count, mirrored) {
-  for (let edge = MARGIN; edge >= 0; edge--) {
+  for (let edge = BOTTOM_MARGIN; edge >= 0; edge--) {
     const avail = width - edge * (mirrored ? 1 : 2);
-    for (let spacing = Math.floor((avail + MARGIN) / count); spacing > 1; spacing--) {
+    for (let spacing = Math.floor((avail + MAX_GAP) / count); spacing > 1; spacing--) {
       if (spacing < 6 && spacing % 2) continue;
       const gap = barGap(spacing, mirrored);
       const used = count * spacing - gap + (mirrored ? Math.floor((gap + 1) / 2) : 0);

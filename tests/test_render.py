@@ -410,12 +410,12 @@ class RenderTest(unittest.TestCase):
                 else:
                     self.assertLessEqual(abs(before - after), 1)
                 if width >= count * 8:
-                    self.assertGreaterEqual(before if mirrored else min(before, after), T.MARGIN)
+                    self.assertGreaterEqual(before if mirrored else min(before, after), T.BOTTOM_MARGIN)
 
     def test_optimize_size_only_downscales_until_bars_fill_the_band(self):
-        self.assertEqual(T.fitted_size(800, 1028, 42, True, 0), (766, 984))
+        self.assertEqual(T.fitted_size(800, 1028, 42, True, 0), (760, 976))
         for width, height, count, mirrored, gap in [(800, 1028, 42, True, 0), (1120, 1440, 42, True, 0),
-                                                    (1920, 1080, 64, False, 0), (1280, 720, 64, False, 0),
+                                                    (800, 1028, 64, True, 0), (1280, 720, 64, False, 0),
                                                     (1280, 720, 32, True, 13), (1000, 1000, 100, False, 0)]:
             with self.subTest(width=width, count=count, mirrored=mirrored, gap=gap):
                 fitted = T.fitted_size(width, height, count, mirrored, gap)
@@ -431,10 +431,11 @@ class RenderTest(unittest.TestCase):
                                  T.bar_layout((width - gap) // 2 if mirrored else width, count, mirrored)[1:3])
         # Too little spare width to be worth resampling, or more than the limit.
         self.assertIsNone(T.fitted_size(640, 360, 8, False, 0))
+        self.assertIsNone(T.fitted_size(1920, 1080, 64, False, 0))
         self.assertIsNone(T.fitted_size(800, 1028, 128, True, 0))
 
     def test_optimize_size_resizes_the_video_and_reports_it(self):
-        for optimize, size in ((True, (766, 984)), (False, (800, 1028))):
+        for optimize, size in ((True, (760, 976)), (False, (800, 1028))):
             with self.subTest(optimize=optimize):
                 report = {}
                 path, _ = self.render(width=800, height=1028, data=tone(.2), bar_count=42, stereo_mirror=True,
@@ -453,10 +454,10 @@ class RenderTest(unittest.TestCase):
         report = {}
         with self.assertLogs(R.LOG, "WARNING") as logs:
             self.render(width=800, height=144, data=tone(.2), bar_count=128, stereo_mirror=True, report=report)
-        self.assertIn("Use at most 98 bars", logs.output[0])
+        self.assertIn("Use at most 99 bars", logs.output[0])
         self.assertEqual(report["notes"], [logs.records[0].args[0]])
         self.assertIn("\nNotes:\n  - 128 bars leave 2 px per bar", R.format_report(report))
-        self.assertEqual(R.clean_bar_limit(400, True), 98)
+        self.assertEqual(R.clean_bar_limit(400, True), 99)
 
     def test_quality_controls_and_legacy_override(self):
         for options, expected in [

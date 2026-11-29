@@ -355,33 +355,34 @@ test('a bypassed, muted or missing image source leaves the default still to the 
 
 // torch_render.bar_layout and fitted_size for the same inputs (left, spacing, bar, spare).
 const PYTHON_LAYOUTS = [
-  [400, 42, true, [23, 9, 7, 17]], [400, 32, true, [18, 12, 8, 12]], [400, 64, true, [17, 6, 4, 11]],
-  [400, 128, true, [144, 2, 1, 138]], [560, 42, true, [16, 13, 9, 10]], [1280, 64, false, [34, 19, 14, 57]],
-  [1920, 64, false, [35, 29, 23, 58]], [960, 64, true, [66, 14, 10, 60]], [640, 8, false, [7, 79, 73, 2]],
-  [640, 64, false, [33, 9, 7, 54]], [514, 256, true, [2, 2, 1, 0]], [1028, 256, false, [258, 2, 1, 505]],
-  [320, 64, false, [32, 4, 3, 53]],
+  [400, 42, true, [23, 9, 7, 20]], [400, 32, true, [18, 12, 8, 15]], [400, 64, true, [17, 6, 4, 14]],
+  [400, 128, true, [144, 2, 1, 141]], [560, 42, true, [16, 13, 9, 13]], [1280, 64, false, [34, 19, 14, 63]],
+  [1920, 64, false, [3, 30, 24, 0]], [960, 64, true, [66, 14, 10, 63]], [640, 8, false, [3, 80, 74, 0]],
+  [640, 64, false, [33, 9, 7, 60]], [514, 256, true, [2, 2, 1, 0]], [1028, 256, false, [258, 2, 1, 511]],
+  [320, 64, false, [32, 4, 3, 59]],
 ];
 
 test('mock bars use the renderer layout and fitted size', () => {
   for (const [width, count, mirrored, [left, spacing, bar, spare]] of PYTHON_LAYOUTS) {
     assert.deepEqual(barLayout(width, count, mirrored), { left, spacing, bar, spare }, `${width} ${count} ${mirrored}`);
   }
-  assert.deepEqual(fittedSize(800, 1028, 42, true, 0), [766, 984]);
-  assert.deepEqual(fittedSize(1120, 1440, 42, true, 0), [1100, 1414]);
-  assert.deepEqual(fittedSize(1920, 1080, 64, false, 0), [1862, 1048]);
+  assert.deepEqual(fittedSize(800, 1028, 42, true, 0), [760, 976]);
+  assert.deepEqual(fittedSize(800, 1028, 64, true, 0), [772, 992]);
+  assert.deepEqual(fittedSize(1120, 1440, 42, true, 0), [1094, 1406]);
+  assert.equal(fittedSize(1920, 1080, 64, false, 0), null);
   assert.equal(fittedSize(800, 1028, 128, true, 0), null);
   assert.equal(fittedSize(640, 360, 8, false, 0), null);
-  assert.equal(cleanBarLimit(400, true), 98);
+  assert.equal(cleanBarLimit(400, true), 99);
 });
 
 test('optimize_size sizes the mock like the render, only for bars', () => {
   const still = { naturalWidth: 800, naturalHeight: 1028 };
   const node = (widgets) => ({ widgets: Object.entries(widgets).map(([name, value]) => ({ name, value })) });
-  assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 42, stereo_mirror: true }), still), [766, 984, true]);
+  assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 42, stereo_mirror: true }), still), [760, 976, true]);
   assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 42, stereo_mirror: true, optimize_size: false }), still), [800, 1028, false]);
   assert.deepEqual(outputSize(node({ style: 'dots', bar_count: 42, stereo_mirror: true }), still), [800, 1028, false]);
-  assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 42 }), { naturalWidth: 799, naturalHeight: 1027 }),
-    [...fittedSize(800, 1028, 42, false, 0), true]);
+  assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 64 }), { naturalWidth: 799, naturalHeight: 1027 }),
+    [...fittedSize(800, 1028, 64, false, 0), true]);
 });
 
 test('thin bars outline bar_count with the renderer warning as its tooltip', () => {
@@ -391,8 +392,8 @@ test('thin bars outline bar_count with the renderer warning as its tooltip', () 
   const warning = barCountWarning(node, still);
   assert.equal(warning, thinBarsWarning(400, 128, true));
   assert.equal(warning, '128 bars leave 2 px per bar across 400 px per mirrored half; bars this thin look uneven '
-    + 'in yuv420p video. Use at most 98 bars for clean bars.');
-  widgets[1].value = 98;
+    + 'in yuv420p video. Use at most 99 bars for clean bars.');
+  widgets[1].value = 99;
   assert.equal(barCountWarning(node, still), null);
   widgets[0].value = 'dots';
   widgets[1].value = 128;

@@ -140,8 +140,8 @@ about a quarter of the bar spacing, from 1 to 6 pixels, so bars are always at
 least as wide as their gaps. Spacing below 6 pixels is always even: with odd
 spacing, every other bar would start on an odd pixel and lose color to 4:2:0
 chroma subsampling. Mirrored spectra use even gaps and keep half a gap on each
-side of the center, so the center gap matches the others. Unused width goes to
-the outer margins.
+side of the center, so the center gap matches the others. The outer margins
+match the 3-pixel margin below the band; unused width adds to them.
 
 `optimize_size` (on by default, shown for bars) downscales the still if needed,
 so identical bars fill the band. Otherwise the leftover width becomes extra
