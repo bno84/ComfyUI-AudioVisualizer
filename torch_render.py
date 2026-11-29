@@ -56,6 +56,7 @@ MAX_GAP = 6
 CLEAN_SPACING = 6       # keeps bars at least 4 px wide, enough for 4:2:0 color
 FIT_LIMIT = .1          # largest share of the still's width that fitting may remove
 FIT_MIN_SPARE = 4       # smaller spare widths are not worth resampling the still
+MIN_MIRRORED_HALF = 128  # narrowest stereo half the renderer accepts
 
 
 def _bar_gap(spacing, mirrored):
@@ -76,7 +77,8 @@ def bar_layout(width, count, mirrored):
     Spacing below six pixels is even, so every bar has the same chroma
     alignment. Mirrored spectra end half a gap before their inner (right)
     edge. Outer margins match the band's bottom margin and shrink only when
-    the bars need it.
+    the bars need it. Below four pixels of spacing, already too thin to look
+    even, gaps are one pixel and the mirrored center gap is two.
     Return None when the spectrum cannot hold two pixels per bar.
     """
     for edge in range(BOTTOM_MARGIN, -1, -1):
@@ -96,7 +98,7 @@ def fitted_size(width, height, count, mirrored, gap):
     """The size at most `width` wide whose bars fill the band exactly, or None.
 
     Only downscales, by at most FIT_LIMIT of the width, and keeps both sides
-    even for yuv420p.
+    even for yuv420p. Never fits below the widths the renderer accepts.
     """
     part = (width - gap) // 2 if mirrored else width
     layout = bar_layout(part, count, mirrored)
@@ -106,6 +108,9 @@ def fitted_size(width, height, count, mirrored, gap):
     fitted = width - 2 * spare if mirrored else width - spare + (width - spare) % 2
     if fitted == width or fitted < width * (1 - FIT_LIMIT):
         return None
+    fitted_part = (fitted - gap) // 2 if mirrored else fitted
+    if (mirrored and fitted_part < MIN_MIRRORED_HALF) or fitted_part < 2 * count + 2:
+        return None
     return fitted, max(2, 2 * int(height * fitted / width / 2 + .5))
 
 
@@ -113,7 +118,8 @@ def suggested_bar_count(width, height, mirrored, gap, optimize):
     """The most bars that keep CLEAN_SPACING and fill the band, for a still of this size.
 
     A band is filled when under FIT_MIN_SPARE pixels are left over, or when
-    optimize_size may downscale the still to remove them.
+    optimize_size may downscale the still to remove them. None when even
+    eight bars are too thin for this width.
     """
     part = (width - gap) // 2 if mirrored else width
     clean = None
@@ -124,7 +130,7 @@ def suggested_bar_count(width, height, mirrored, gap, optimize):
         clean = clean or count
         if layout[3] < FIT_MIN_SPARE or (optimize and fitted_size(width, height, count, mirrored, gap)):
             return count
-    return clean or 8
+    return clean
 
 
 def resize_still(pixels, width, height, fitted, fitted_height):

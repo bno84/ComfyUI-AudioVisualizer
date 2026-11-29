@@ -457,11 +457,22 @@ class RenderTest(unittest.TestCase):
         self.render(width=640, height=360, data=tone(.2), optimize_size=True, style="dots", report=report)
         self.assertEqual((report["width"], report["height"]), (640, 360))
 
+    def test_optimize_size_never_fits_a_still_into_failing_validation(self):
+        # Fitting these would leave a stereo half under 128 px, or a band under 16 px.
+        self.assertIsNone(T.fitted_size(256, 720, 8, True, 0))
+        for width, height, mirrored in ((256, 720, True), (128, 44, False)):
+            with self.subTest(width=width, height=height):
+                report = {}
+                self.render(width=width, height=height, data=tone(.1), bar_count=8, stereo_mirror=mirrored,
+                            optimize_size=True, report=report)
+                self.assertEqual((report["width"], report["height"]), (width, height))
+                self.assertIsNone(report["downscale"])
+
     def test_thin_bars_are_rendered_with_a_warning(self):
         report = {}
         with self.assertLogs(R.LOG, "WARNING") as logs:
             self.render(width=800, height=144, data=tone(.2), bar_count=128, stereo_mirror=True, report=report)
-        self.assertIn("Warning: too many bars for this width; they'll look uneven. Try 66.", logs.output[0])
+        self.assertIn("Warning: too many bars for this width; they'll look uneven. Use 66 bars instead.", logs.output[0])
         self.assertEqual(report["notes"], [logs.records[0].args[0]])
         self.assertIn("\nNotes:\n  - Warning: too many bars for this width", R.format_report(report))
         # The most bars at 6 px spacing that also fill the band, with or without optimize_size.
@@ -477,6 +488,9 @@ class RenderTest(unittest.TestCase):
                 self.assertTrue(spare < T.FIT_MIN_SPARE or optimize and T.fitted_size(width, height, count, mirrored, 0))
                 self.assertIsNone(R.thin_bars_warning(width, height, count, mirrored, 0, optimize))
         self.assertIsNotNone(R.thin_bars_warning(800, 1028, 67, True, 0, True))
+        # No clean count fits: ask for a wider image instead of repeating the count.
+        self.assertIsNone(T.suggested_bar_count(18, 720, False, 0, True))
+        self.assertTrue(R.thin_bars_warning(18, 720, 8, False, 0, True).endswith("Use a wider image."))
 
     def test_quality_controls_and_legacy_override(self):
         for options, expected in [

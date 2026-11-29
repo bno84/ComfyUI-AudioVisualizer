@@ -376,6 +376,15 @@ test('mock bars use the renderer layout and fitted size', () => {
   assert.equal(suggestedBarCount(800, 1028, false, 0, true), 132);
   assert.equal(suggestedBarCount(1280, 720, true, 0, true), 106);
   assert.equal(suggestedBarCount(1280, 720, false, 0, true), 212);
+  assert.equal(suggestedBarCount(18, 720, false, 0, true), null);
+  assert.ok(thinBarsWarning(18, 720, 8, false, 0, true).endsWith('Use a wider image.'));
+  assert.equal(fittedSize(256, 720, 8, true, 0), null);
+});
+
+test('band height rounds ties like render.py', () => {
+  // 712 * 0.125 / 2 = 44.5: Python rounds to 44, an 88 px band.
+  assert.equal(bandLayout({ width: 640, height: 712, bandHeight: 0.125, style: 'bars', dot: 17 }).h, 88);
+  assert.equal(bandLayout({ width: 640, height: 728, bandHeight: 0.125, style: 'bars', dot: 17 }).h, 92);
 });
 
 test('optimize_size sizes the mock like the render, only for bars', () => {
@@ -384,6 +393,8 @@ test('optimize_size sizes the mock like the render, only for bars', () => {
   assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 42, stereo_mirror: true }), still), [760, 976, true]);
   assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 42, stereo_mirror: true, optimize_size: false }), still), [800, 1028, false]);
   assert.deepEqual(outputSize(node({ style: 'dots', bar_count: 42, stereo_mirror: true }), still), [800, 1028, false]);
+  // A fit that would shrink the band under 16 px keeps the still's size, like render.py.
+  assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 8 }), { naturalWidth: 128, naturalHeight: 44 }), [128, 44, false]);
   assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 64 }), { naturalWidth: 799, naturalHeight: 1027 }),
     [...fittedSize(800, 1028, 64, false, 0), true]);
 });
@@ -394,7 +405,7 @@ test('thin bars outline bar_count with the renderer warning as its tooltip', () 
   const node = { widgets, size: [300, 400], setDirtyCanvas() {} };
   const warning = barCountWarning(node, still);
   assert.equal(warning, thinBarsWarning(800, 1028, 128, true, 0, true));
-  assert.equal(warning, "Warning: too many bars for this width; they'll look uneven. Try 66.");
+  assert.equal(warning, "Warning: too many bars for this width; they'll look uneven. Use 66 bars instead.");
   widgets[1].value = 67;
   assert.notEqual(barCountWarning(node, still), null);
   widgets[1].value = 66;

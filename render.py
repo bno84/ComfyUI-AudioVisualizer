@@ -194,6 +194,8 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     if (optimize_size and style == "bars" and isinstance(bar_count, int) and 8 <= bar_count <= 256
             and isinstance(stereo_gap, int) and stereo_gap >= 0 and len(pixels) == width * height * 3):
         fitted = torch_render.fitted_size(width, height, bar_count, stereo_mirror, stereo_gap)
+        if fitted and not _band_fits(fitted[1], band_height):
+            fitted = None                    # keep a still the band fits rather than fail validation
         if fitted:
             resizing = time.perf_counter()
             pixels = torch_render.resize_still(pixels, width, height, *fitted)
@@ -205,7 +207,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     if style != "(none)":
         if style == "spline" and not 1 <= line_thickness <= 32:
             raise ValueError("line_thickness must be 1 to 32 pixels")
-        if not isinstance(stereo_gap, int) or stereo_gap < 0 or (stereo_mirror and (width-stereo_gap)//2 < 128):
+        if not isinstance(stereo_gap, int) or stereo_gap < 0 or (stereo_mirror and (width-stereo_gap)//2 < torch_render.MIN_MIRRORED_HALF):
             raise ValueError("stereo_gap must leave at least 128 pixels per stereo half")
         if style == "bars":
             if not isinstance(bar_count, int) or isinstance(bar_count, bool) or not 8 <= bar_count <= 256:
@@ -382,7 +384,16 @@ def thin_bars_warning(width, height, count, mirrored, gap, optimize):
     if layout is None or layout[1] >= torch_render.CLEAN_SPACING:
         return None
     suggestion = torch_render.suggested_bar_count(width, height, mirrored, gap, optimize)
-    return f"Warning: too many bars for this width; they'll look uneven. Try {suggestion}."
+    advice = f"Use {suggestion} bars instead." if suggestion else "Use a wider image."
+    return f"Warning: too many bars for this width; they'll look uneven. {advice}"
+
+
+def _band_fits(height, band_height):
+    """Whether a still this tall passes the band checks in render."""
+    if not isinstance(band_height, (int, float)) or not BAND_RANGE[0] <= band_height <= BAND_RANGE[1]:
+        return True                          # validation reports the band_height itself
+    band_h = 2 * round(height * band_height / 2)
+    return band_h >= MIN_BAND_H and height >= band_h + torch_render.BOTTOM_MARGIN
 
 
 def format_report(report):

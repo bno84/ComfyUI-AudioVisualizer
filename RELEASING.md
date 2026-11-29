@@ -23,8 +23,9 @@ Releases are tag-driven. Main pushes run CI without publishing; a pushed
 4. Create a signed annotated tag `vX.Y.Z` on the tested commit; its message
    is the changelog.
 5. Push only the tag: `git push origin vX.Y.Z`. The tag workflow repeats
-   validation, checks the tag/version match, runs real FFmpeg renders, and
-   loads the pack in ComfyUI 0.38.0 on CPU before publishing to the registry.
+   validation, checks the tag/version match, runs torch renders against the
+   frozen FFmpeg references, and loads the pack in ComfyUI 0.38.0 on CPU before
+   publishing to the registry.
 
 Published versions are final. Fixes need a new version. Do not publish or
 push a release tag merely to test the local setup.

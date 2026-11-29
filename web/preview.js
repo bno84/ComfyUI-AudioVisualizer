@@ -11,6 +11,20 @@ const DEFAULT_BAR_COUNT = 71; // render.py
 const CLEAN_SPACING = 6;   // torch_render.py: keeps bars at least 4 px wide for 4:2:0 video
 const FIT_LIMIT = 0.1;     // torch_render.py: optimize_size removes at most this share of the width
 const FIT_MIN_SPARE = 4;
+const MIN_MIRRORED_HALF = 128; // torch_render.py
+const MIN_BAND_H = 16;         // render.py
+
+// Python's round(): ties go to the even integer.
+function roundHalfEven(x) {
+  const r = Math.round(x);
+  return Math.abs(x % 1) === 0.5 && r % 2 ? r - 1 : r;
+}
+
+// render._band_fits: whether a still this tall passes the band checks.
+function bandFits(height, bandHeight) {
+  const h = 2 * roundHalfEven((height * bandHeight) / 2);
+  return h >= MIN_BAND_H && height >= h + BOTTOM_MARGIN;
+}
 
 // torch_render.bar_layout: identical whole-pixel bars across one spectrum.
 function barGap(spacing, mirrored) {
@@ -42,6 +56,8 @@ export function fittedSize(width, height, count, mirrored, gap) {
   if (!layout || layout.spare < FIT_MIN_SPARE) return null;
   const fitted = mirrored ? width - 2 * layout.spare : width - layout.spare + ((width - layout.spare) % 2);
   if (fitted === width || fitted < width * (1 - FIT_LIMIT)) return null;
+  const fittedPart = mirrored ? Math.floor((fitted - gap) / 2) : fitted;
+  if ((mirrored && fittedPart < MIN_MIRRORED_HALF) || fittedPart < 2 * count + 2) return null;
   return [fitted, Math.max(2, 2 * Math.floor((height * fitted) / width / 2 + 0.5))];
 }
 
@@ -55,7 +71,7 @@ export function suggestedBarCount(width, height, mirrored, gap, optimize) {
     clean ??= count;
     if (layout.spare < FIT_MIN_SPARE || (optimize && fittedSize(width, height, count, mirrored, gap))) return count;
   }
-  return clean ?? 8;
+  return clean;
 }
 
 // render.thin_bars_warning: bars too thin for 4:2:0 video on this still, or null.
@@ -64,13 +80,14 @@ export function thinBarsWarning(width, height, count, mirrored, gap, optimize) {
   const layout = barLayout(part, count, mirrored);
   if (!layout || layout.spacing >= CLEAN_SPACING) return null;
   const suggestion = suggestedBarCount(width, height, mirrored, gap, optimize);
-  return `Warning: too many bars for this width; they'll look uneven. Try ${suggestion}.`;
+  const advice = suggestion ? `Use ${suggestion} bars instead.` : "Use a wider image.";
+  return `Warning: too many bars for this width; they'll look uneven. ${advice}`;
 }
 
 // The band in image pixels, as render.py lays it out.
 export function bandLayout({ width, height, bandHeight, style, dot, barCount = DEFAULT_BAR_COUNT, mirrored = false }) {
   if (["(none)", "none"].includes(style)) return null;
-  const h = 2 * Math.round((height * bandHeight) / 2);   // showcqt needs an even height
+  const h = 2 * roundHalfEven((height * bandHeight) / 2);   // render.py rounds like Python
   const y = height - h - BOTTOM_MARGIN;
   if (style === "bars") {
     // Bars span the whole spectrum width, which may be odd for a mirrored half.
@@ -92,7 +109,7 @@ export const PREVIEW_CONTROLS = ["style", "band_height", "dot_spacing", "color",
 export function spectrumPanels(options, mirrored, gap) {
   if (!mirrored) return [{ band: bandLayout(options), origin: 0, direction: 1 }];
   const half = Math.floor((options.width - gap) / 2);
-  if (half < 128) return []; // The renderer rejects this configuration.
+  if (half < MIN_MIRRORED_HALF) return []; // The renderer rejects this configuration.
   const band = bandLayout({ ...options, width: half, mirrored: true });
   return [{ band, origin: 0, direction: 1 }, { band, origin: options.width, direction: -1 }];
 }
@@ -200,7 +217,8 @@ export function outputSize(node, still) {
   if ((value(node, "style") ?? "bars") !== "bars" || !(value(node, "optimize_size") ?? true)) return [width, height, false];
   const mirrored = value(node, "stereo_mirror") ?? false;
   const fitted = fittedSize(width, height, value(node, "bar_count") ?? DEFAULT_BAR_COUNT, mirrored, mirrored ? value(node, "stereo_gap") ?? 0 : 0);
-  return fitted ? [...fitted, true] : [width, height, false];
+  // Like render.py: keep a still the band fits rather than fail validation.
+  return fitted && bandFits(fitted[1], value(node, "band_height") ?? 0.35) ? [...fitted, true] : [width, height, false];
 }
 
 // The bar_count warning for the still, or null. optimize_size keeps the spacing.
