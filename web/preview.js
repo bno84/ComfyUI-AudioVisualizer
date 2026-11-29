@@ -8,7 +8,7 @@ const MAX_GAP = 6;         // torch_render.py: largest gap between bars
 const BOTTOM_MARGIN = 3;   // torch_render.py: gap below the band
 const PLACEHOLDER = [1280, 720];
 const DEFAULT_BAR_COUNT = 71; // render.py
-const CLEAN_SPACING = 4;   // torch_render.py: narrower spacing looks uneven in 4:2:0 video
+const CLEAN_SPACING = 6;   // torch_render.py: keeps bars at least 4 px wide for 4:2:0 video
 const FIT_LIMIT = 0.1;     // torch_render.py: optimize_size removes at most this share of the width
 const FIT_MIN_SPARE = 4;
 
@@ -45,19 +45,26 @@ export function fittedSize(width, height, count, mirrored, gap) {
   return [fitted, Math.max(2, 2 * Math.floor((height * fitted) / width / 2 + 0.5))];
 }
 
-// render.clean_bar_limit: the most bars that keep clean spacing.
-export function cleanBarLimit(width, mirrored) {
-  for (let count = Math.floor(width / CLEAN_SPACING); count > 1; count--) {
-    if ((barLayout(width, count, mirrored)?.spacing ?? 0) >= CLEAN_SPACING) return count;
+// torch_render.suggested_bar_count: the most bars that keep clean spacing and fill the band.
+export function suggestedBarCount(width, height, mirrored, gap, optimize) {
+  const part = mirrored ? Math.floor((width - gap) / 2) : width;
+  let clean = null;
+  for (let count = Math.min(256, Math.floor(part / CLEAN_SPACING)); count > 7; count--) {
+    const layout = barLayout(part, count, mirrored);
+    if (!layout || layout.spacing < CLEAN_SPACING) continue;
+    clean ??= count;
+    if (layout.spare < FIT_MIN_SPARE || (optimize && fittedSize(width, height, count, mirrored, gap))) return count;
   }
-  return 0;
+  return clean ?? 8;
 }
 
-// The renderer's warning for bars too thin for 4:2:0 video, or null.
-export function thinBarsWarning(width, count, mirrored) {
-  const layout = barLayout(width, count, mirrored);
+// render.thin_bars_warning: bars too thin for 4:2:0 video on this still, or null.
+export function thinBarsWarning(width, height, count, mirrored, gap, optimize) {
+  const part = mirrored ? Math.floor((width - gap) / 2) : width;
+  const layout = barLayout(part, count, mirrored);
   if (!layout || layout.spacing >= CLEAN_SPACING) return null;
-  return `Warning: too many bars for this width; they'll look uneven. Use at most ${cleanBarLimit(width, mirrored)}.`;
+  const suggestion = suggestedBarCount(width, height, mirrored, gap, optimize);
+  return `Warning: too many bars for this width; they'll look uneven. Try ${suggestion}.`;
 }
 
 // The band in image pixels, as render.py lays it out.
@@ -196,13 +203,13 @@ export function outputSize(node, still) {
   return fitted ? [...fitted, true] : [width, height, false];
 }
 
-// The bar_count warning for the rendered size, or null.
+// The bar_count warning for the still, or null. optimize_size keeps the spacing.
 export function barCountWarning(node, still) {
   if ((value(node, "style") ?? "bars") !== "bars") return null;
-  const [width] = outputSize(node, still);
+  const [width, height] = still ? [still.naturalWidth + (still.naturalWidth % 2), still.naturalHeight + (still.naturalHeight % 2)] : PLACEHOLDER;
   const mirrored = value(node, "stereo_mirror") ?? false;
-  const part = mirrored ? Math.floor((width - (value(node, "stereo_gap") ?? 0)) / 2) : width;
-  return thinBarsWarning(part, value(node, "bar_count") ?? DEFAULT_BAR_COUNT, mirrored);
+  return thinBarsWarning(width, height, value(node, "bar_count") ?? DEFAULT_BAR_COUNT, mirrored,
+    mirrored ? value(node, "stereo_gap") ?? 0 : 0, value(node, "optimize_size") ?? true);
 }
 
 function draw(canvas, node, still) {

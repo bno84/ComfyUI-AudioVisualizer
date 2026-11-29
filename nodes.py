@@ -50,7 +50,7 @@ class AudioVisualizer:
                                                                     "output; image and audio aren't requested"}),
                 "filename_prefix": ("STRING", {"default": "video/song_visualizer"}),
                 "style": (list(R.STYLES), {"tooltip": "bars: adjustable bar count. dots: LED matrix. spline: smooth spectrum line. (none): still image and audio only"}),
-                "bar_count": ("INT", {"default": R.DEFAULT_BAR_COUNT, "min": 8, "max": 256, "tooltip": "Number of bars per spectrum (per side with stereo mirroring). Needs at least two output pixels per bar plus margins; bars under four pixels apart look uneven in video."}),
+                "bar_count": ("INT", {"default": R.DEFAULT_BAR_COUNT, "min": 8, "max": 256, "tooltip": "Number of bars per spectrum (per side with stereo mirroring). Needs at least two output pixels per bar plus margins; bars under four pixels wide look uneven in video."}),
                 "line_thickness": ("FLOAT", {"default": 2.0, "min": 1.0, "max": 32.0, "step": 0.5, "tooltip": "Spline stroke thickness in output-image pixels."}),
                 "stereo_mirror": ("BOOLEAN", {"default": False, "tooltip": "Left/right channels mirrored horizontally; bass outside, treble toward the center. Mono repeats."}),
                 "stereo_gap": ("INT", {"default": 0, "min": 0, "max": 8192, "tooltip": "Center gap in pixels; each half needs at least 128 pixels."}),

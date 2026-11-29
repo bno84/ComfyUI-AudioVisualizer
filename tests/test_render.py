@@ -461,10 +461,22 @@ class RenderTest(unittest.TestCase):
         report = {}
         with self.assertLogs(R.LOG, "WARNING") as logs:
             self.render(width=800, height=144, data=tone(.2), bar_count=128, stereo_mirror=True, report=report)
-        self.assertIn("Warning: too many bars for this width; they'll look uneven. Use at most 99.", logs.output[0])
+        self.assertIn("Warning: too many bars for this width; they'll look uneven. Try 66.", logs.output[0])
         self.assertEqual(report["notes"], [logs.records[0].args[0]])
         self.assertIn("\nNotes:\n  - Warning: too many bars for this width", R.format_report(report))
-        self.assertEqual(R.clean_bar_limit(400, True), 99)
+        # The most bars at 6 px spacing that also fill the band, with or without optimize_size.
+        for width, height, mirrored, optimize, expected in [(800, 1028, True, True, 66), (800, 1028, True, False, 66),
+                                                            (800, 1028, False, True, 132), (1280, 720, True, True, 106),
+                                                            (1280, 720, False, True, 212)]:
+            with self.subTest(width=width, mirrored=mirrored, optimize=optimize):
+                count = T.suggested_bar_count(width, height, mirrored, 0, optimize)
+                self.assertEqual(count, expected)
+                part = width // 2 if mirrored else width
+                spacing, spare = T.bar_layout(part, count, mirrored)[1::2]
+                self.assertGreaterEqual(spacing, T.CLEAN_SPACING)
+                self.assertTrue(spare < T.FIT_MIN_SPARE or optimize and T.fitted_size(width, height, count, mirrored, 0))
+                self.assertIsNone(R.thin_bars_warning(width, height, count, mirrored, 0, optimize))
+        self.assertIsNotNone(R.thin_bars_warning(800, 1028, 67, True, 0, True))
 
     def test_quality_controls_and_legacy_override(self):
         for options, expected in [

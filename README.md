@@ -150,9 +150,10 @@ skips spare widths under 4 pixels. The output video
 then has the fitted size, and the mock's caption shows it. Turn it off to keep
 the still's size; the bars are then centered with wider outer margins.
 
-Bars closer than 4 pixels apart look uneven in video. The mock then highlights
-`bar_count` and its tooltip names the largest clean bar count; renders log the
-same warning and add it to the report.
+Bars narrower than 4 pixels look uneven in 4:2:0 video, so the bar spacing should
+be at least 6 pixels. Below that, the mock highlights `bar_count`, and its tooltip
+suggests the most bars that keep that spacing and still fill the band. Renders
+log the same warning and add it to the report.
 
 Before 0.10.0, bars followed FFmpeg's `geq` grid with fractional spacing and a
 fixed 6-pixel gap, so bar widths varied by a pixel. Bar heights still come from

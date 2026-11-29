@@ -190,7 +190,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
         raise ValueError(f"unsupported frame rate {fps!r}: choose 30 or 60")
     if width <= 0 or height <= 0 or width % 2 or height % 2:
         raise ValueError(f"image is {width}x{height}: yuv420p needs a positive even width and height")
-    notes, downscale = [], None
+    notes, downscale, still_size = [], None, (width, height)
     if (optimize_size and style == "bars" and isinstance(bar_count, int) and 8 <= bar_count <= 256
             and isinstance(stereo_gap, int) and stereo_gap >= 0 and len(pixels) == width * height * 3):
         fitted = torch_render.fitted_size(width, height, bar_count, stereo_mirror, stereo_gap)
@@ -213,10 +213,11 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
             available = (width-stereo_gap)//2 if stereo_mirror else width
             if available < 2 * bar_count + 2:
                 raise ValueError(f"bar_count {bar_count} needs at least {2*bar_count+2} pixels per spectrum")
-            spacing = torch_render.bar_layout(available, bar_count, stereo_mirror)[1]
-            if spacing < torch_render.CLEAN_SPACING:
-                notes.append(thin_bars_warning(available, bar_count, stereo_mirror))
-                LOG.warning("Audio Visualizer: %s", notes[-1])
+            # optimize_size keeps the bar spacing, so the still's own size decides.
+            warning = thin_bars_warning(*still_size, bar_count, stereo_mirror, stereo_gap, optimize_size)
+            if warning:
+                notes.append(warning)
+                LOG.warning("Audio Visualizer: %s", warning)
         if not COLOR.fullmatch(color):
             raise ValueError(f"color {color!r}: use #RRGGBB, 0xRRGGBB or RRGGBB, optionally followed by two alpha digits")
         band_h = 2 * round(height * band_height / 2)
@@ -374,19 +375,14 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     return frames
 
 
-def clean_bar_limit(width, mirrored):
-    """The most bars a spectrum `width` pixels wide holds at clean spacing."""
-    count = width // torch_render.CLEAN_SPACING
-    while count > 1:
-        layout = torch_render.bar_layout(width, count, mirrored)
-        if layout and layout[1] >= torch_render.CLEAN_SPACING:
-            return count
-        count -= 1
-    return 0
-
-
-def thin_bars_warning(width, count, mirrored):
-    return f"Warning: too many bars for this width; they'll look uneven. Use at most {clean_bar_limit(width, mirrored)}."
+def thin_bars_warning(width, height, count, mirrored, gap, optimize):
+    """A warning for bars too thin for 4:2:0 video on this still, or None."""
+    part = (width - gap) // 2 if mirrored else width
+    layout = torch_render.bar_layout(part, count, mirrored)
+    if layout is None or layout[1] >= torch_render.CLEAN_SPACING:
+        return None
+    suggestion = torch_render.suggested_bar_count(width, height, mirrored, gap, optimize)
+    return f"Warning: too many bars for this width; they'll look uneven. Try {suggestion}."
 
 
 def format_report(report):

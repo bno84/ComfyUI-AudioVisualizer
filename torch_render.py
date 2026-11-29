@@ -53,7 +53,7 @@ def _band_geometry(style, width, dot, bar_count):
 
 
 MAX_GAP = 6
-CLEAN_SPACING = 4       # narrower spacing leaves bars too thin for 4:2:0 color
+CLEAN_SPACING = 6       # keeps bars at least 4 px wide, enough for 4:2:0 color
 FIT_LIMIT = .1          # largest share of the still's width that fitting may remove
 FIT_MIN_SPARE = 4       # smaller spare widths are not worth resampling the still
 
@@ -107,6 +107,24 @@ def fitted_size(width, height, count, mirrored, gap):
     if fitted == width or fitted < width * (1 - FIT_LIMIT):
         return None
     return fitted, max(2, 2 * int(height * fitted / width / 2 + .5))
+
+
+def suggested_bar_count(width, height, mirrored, gap, optimize):
+    """The most bars that keep CLEAN_SPACING and fill the band, for a still of this size.
+
+    A band is filled when under FIT_MIN_SPARE pixels are left over, or when
+    optimize_size may downscale the still to remove them.
+    """
+    part = (width - gap) // 2 if mirrored else width
+    clean = None
+    for count in range(min(256, part // CLEAN_SPACING), 7, -1):
+        layout = bar_layout(part, count, mirrored)
+        if layout is None or layout[1] < CLEAN_SPACING:
+            continue
+        clean = clean or count
+        if layout[3] < FIT_MIN_SPARE or (optimize and fitted_size(width, height, count, mirrored, gap)):
+            return count
+    return clean or 8
 
 
 def resize_still(pixels, width, height, fitted, fitted_height):
