@@ -367,7 +367,7 @@ class Preview {
     this.canvas.height = Math.round(width * aspect);
     draw(this.canvas, this.node, still);
     if (this.caption) this.caption.textContent = fitted
-      ? `Mock spectrum · still downscaled to ${outputWidth}×${outputHeight} so the bars fill the band`
+      ? `Mock spectrum · downscaled to ${outputWidth}×${outputHeight}`
       : "Mock spectrum";
     markBarCount(this.node, barCountWarning(this.node, still));
     if (aspect !== this.aspect) {
