@@ -154,7 +154,7 @@ Bars closer than 4 pixels apart look uneven in video. The mock then outlines
 `bar_count` and its tooltip names the largest clean bar count; renders log the
 same warning and add it to the report.
 
-Up to 0.9.3, bars followed FFmpeg's `geq` grid with fractional spacing and a
+Before 0.10.0, bars followed FFmpeg's `geq` grid with fractional spacing and a
 fixed 6-pixel gap, so bar widths varied by a pixel. Bar heights still come from
 the same analysis and match the former renderer.
 
