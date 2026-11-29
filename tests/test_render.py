@@ -402,6 +402,20 @@ class RenderTest(unittest.TestCase):
                 self.render(width=16, height=16, style="(none)", data=tone(.1), **options)
                 self.assertEqual(streams.call_args.args[7], expected)
 
+    def test_report_breaks_down_the_render(self):
+        report = {}
+        _, count = self.render(style="bars", data=tone(.5), report=report)
+        self.assertEqual((report["frames"], report["device"], report["encoder"], report["fallbacks"]),
+                         (count, "cpu", "libx264", []))
+        parts = report["analysis"] + report["rendering"] + report["encoding"]
+        self.assertGreater(report["encoding"], 0)
+        self.assertLessEqual(parts, report["total"] + 1e-6)
+        text = R.format_report(report)
+        self.assertTrue(text.startswith(f"Video: {count} frames, 640x144 at 30 fps, bars, h264 CRF 22 + flac"))
+        for line in ("Rendered on: cpu,", "Encoder: libx264", "  Analysis: ", "  Rendering: ",
+                     "  Encoding and muxing: ", "Fallbacks: none"):
+            self.assertIn(line, text)
+
     def test_nvenc_is_only_probed_for_nvidia_h264_and_h265(self):
         cuda = torch.device("cuda")
         with patch.dict(R._NVENC_FAILURES, clear=True):
@@ -432,11 +446,19 @@ class RenderTest(unittest.TestCase):
                 raise av.error.FFmpegError(-1, "NVENC session failed")
             return original(*args)
 
+        report = {}
         with patch.dict(R._NVENC_FAILURES, clear=True), \
                 patch.object(R, "_nvenc_encoder", return_value="h264_nvenc"), \
                 patch.object(R, "_streams", side_effect=streams), self.assertLogs(R.LOG, "INFO") as logs:
-            path, count = self.render(style="(none)", data=tone(.2))
+            path, count = self.render(style="(none)", data=tone(.2), report=report)
         self.assertEqual(encoders, ["h264_nvenc", None])
+        self.assertEqual((report["encoder"], report["device"], report["frames"]), ("libx264", "cpu", count))
+        self.assertEqual(report["fallbacks"],
+                         ["h264_nvenc failed while encoding, encoded again with libx264: "
+                          f"{av.error.FFmpegError(-1, 'NVENC session failed')}"])
+        text = R.format_report(report)
+        self.assertIn("Encoder: libx264", text)
+        self.assertIn("  - h264_nvenc failed while encoding", text)
         self.assertTrue(any("h264_nvenc is unavailable" in line and "NVENC session failed" in line
                             for line in logs.output))
         self.assertTrue(any(f"{count} frames at 640x144 rendered on cpu, encoded with libx264" in line

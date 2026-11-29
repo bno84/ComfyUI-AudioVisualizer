@@ -17,6 +17,19 @@ CATEGORY = "audio/visualize"
 DEFAULT_STILL = Path(__file__).parent / "web" / "default-still.png"
 
 
+def _version():
+    import re
+    try:
+        text = (Path(__file__).parent / "pyproject.toml").read_text(encoding="utf-8")
+    except OSError:
+        return "(unknown version)"
+    match = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
+    return match.group(1) if match else "(unknown version)"
+
+
+VERSION = _version()
+
+
 def default_still():
     """The still used without a connected image, as a [1, H, W, 3] float image batch."""
     import numpy as np
@@ -97,8 +110,11 @@ class AudioVisualizer:
             "hidden": {"prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO"},
         }
 
-    RETURN_TYPES = ("VIDEO",)
-    RETURN_NAMES = ("video",)
+    RETURN_TYPES = ("VIDEO", "STRING")
+    RETURN_NAMES = ("video", "report")
+    OUTPUT_TOOLTIPS = ("The rendered video file.",
+                       "Render cost breakdown: device, encoder, fallbacks and the time spent on "
+                       "analysis, rendering and encoding.")
     OUTPUT_NODE = True
     FUNCTION = "run"
     CATEGORY = CATEGORY
@@ -117,7 +133,7 @@ class AudioVisualizer:
             container="mp4", vp9_crf=20, stereo_mirror=False, stereo_gap=0, line_thickness=2.0, bar_count=64,
             image=None):
         if not enabled:
-            return {"ui": {}, "result": (ExecutionBlocker(None),)}
+            return {"ui": {}, "result": (ExecutionBlocker(None), "Audio Visualizer disabled: nothing rendered.")}
         import comfy.model_management as mm
         import comfy.utils
         from comfy.cli_args import args
@@ -150,6 +166,7 @@ class AudioVisualizer:
 
         path = os.path.join(folder, file)
         device = mm.get_torch_device()
+        report = {}
         R.render(pixels, width, height, samples, audio["sample_rate"], waveform.shape[0], path,
                  style=style, color=color, dot=dot_spacing if dot is None else dot, gain=gain, glow=glow, trail=trail, codec=codec or video_codec, crf=crf,
                  audio_codec=audio_codec, audio_bitrate=opus_bitrate if audio_bitrate is None else audio_bitrate,
@@ -157,9 +174,10 @@ class AudioVisualizer:
                  fps=fps, aac_bitrate=aac_bitrate, h264_crf=h264_crf, h265_crf=h265_crf, metadata=metadata, on_frame=on_frame,
                  band_height=band_height, vignette=vignette, fade_in=fade_in, fade_out=fade_out,
                  container=container, vp9_crf=vp9_crf, stereo_mirror=stereo_mirror, stereo_gap=stereo_gap, line_thickness=line_thickness, bar_count=bar_count,
-                 device=device if device.type == "cuda" else "cpu")
+                 device=device if device.type == "cuda" else "cpu", report=report)
+        text = f"Audio Visualizer {VERSION}\n{R.format_report(report)}"
         return {"ui": {"images": [{"filename": file, "subfolder": subfolder, "type": "output"}], "animated": (True,)},
-                "result": (InputImpl.VideoFromFile(path),)}
+                "result": (InputImpl.VideoFromFile(path), text)}
 
 
 NODE_CLASS_MAPPINGS = {"AudioVisualizer": AudioVisualizer}

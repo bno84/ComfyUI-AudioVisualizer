@@ -33,6 +33,11 @@ Add **🎵 Audio visualizer video (still + spectrum)** from **audio/visualize**
 and connect audio and, optionally, a still image. It saves to ComfyUI's output
 folder and returns a `VIDEO`, with the workflow embedded in the file.
 
+The **report** output is a text breakdown of the render: version, device,
+encoder, any fallbacks, and the time spent on analysis, rendering and
+encoding. Connect it to a text preview to see what a render cost, for example
+on a hosted runner.
+
 Without an image, it uses the pack's default still (1280×720). That includes a
 connected Load Image that is bypassed or muted, so a workflow can ship one
 ready to switch on without needing the file.
@@ -81,7 +86,7 @@ ROCm, or uses the CPU. A recognized GPU backend error restarts the render
 on the CPU. Before rendering, the node checks that NVENC can open at the
 output size; when it can't, or fails while encoding, the node logs a warning
 and encodes with x264 or x265 instead. Each render logs its device, encoder
-and the time spent on analysis, rendering and encoding. For long or wide renders, torch recomputes the spectrum during
+and the time spent on analysis, rendering and encoding, as in the report output. For long or wide renders, torch recomputes the spectrum during
 rendering when it would exceed the cache budget. The (none) style skips
 spectrum analysis.
 

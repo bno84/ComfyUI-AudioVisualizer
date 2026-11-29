@@ -156,7 +156,8 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
            dot=17, gain=1.3, glow=0.0, trail=0.0, codec="h264", crf=-1, audio_codec="flac", audio_bitrate=192,
            start=0.0, duration=0.0, fps=60, aac_bitrate=192, h264_crf=22, h265_crf=18, metadata=None, on_frame=None,
            band_height=DEFAULT_BAND, vignette=DEFAULT_VIGNETTE,
-           fade_in=DEFAULT_FADE_IN, fade_out=DEFAULT_FADE_OUT, container="mp4", vp9_crf=20, stereo_mirror=False, stereo_gap=0, line_thickness=2.0, bar_count=64, device=None):
+           fade_in=DEFAULT_FADE_IN, fade_out=DEFAULT_FADE_OUT, container="mp4", vp9_crf=20, stereo_mirror=False, stereo_gap=0, line_thickness=2.0, bar_count=64, device=None,
+           report=None):
     """Render MP4 or WebM using torch on the selected device. Inputs remain rgb24 and interleaved f32le bytes.
 
     band_height is the band's fraction of image height (0.1 to 0.9). gain 1.0
@@ -166,6 +167,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     Duration zero means the remainder of the audio. Fades affect video only,
     each lasting 0 to 3 seconds; zero disables the corresponding fade.
     Progress/cancellation callbacks run during measurement and encoding. Return the frame count.
+    A report dict, when given, receives the device, encoder, fallbacks and timings; see format_report.
     """
     if container not in CONTAINERS:
         raise ValueError(f"unknown container {container!r}")
@@ -239,6 +241,10 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
         raise ValueError("duration is shorter than one output frame")
     fade_in, fade_out = min(fade_in, dur), min(fade_out, dur)
     check_encoders(codec, audio_codec)
+    started = time.perf_counter()
+    report = {} if report is None else report
+    report.update(frames=frames, width=width, height=height, fps=fps, style=style, codec=codec,
+                  quality=quality, audio_codec=audio_codec, cpus=_cpu_count(), fallbacks=[])
     measure_units = int(frames * MEASURE_SHARE / (1 - MEASURE_SHARE)) if style != "(none)" else 0
     total, shown = frames + measure_units, 0
 
@@ -271,6 +277,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
             except (RuntimeError, MemoryError) as error:
                 if device.type == "cuda" and torch_render.is_backend_error(error):
                     LOG.warning("Audio Visualizer GPU renderer failed, retrying on CPU: %s", error)
+                    report["fallbacks"].append(f"GPU renderer failed, rendered again on the CPU: {error}")
                     raise _RetryOnCPU from error
                 raise
             finally:
@@ -291,6 +298,10 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
         finally:
             rendered.close()
         elapsed = time.perf_counter() - began
+        report.update(device=str(device), gpu=torch.cuda.get_device_name(device) if device.type == "cuda" else None,
+                      encoder=encoder or VIDEO_ENCODERS[codec], analysis=analysis,
+                      rendering=rendering[0] - analysis, encoding=elapsed - rendering[0],
+                      total=time.perf_counter() - started)
         LOG.info("Audio Visualizer: %d frames at %dx%d rendered on %s, encoded with %s in %.1f s "
                  "(analysis %.1f s, rendering %.1f s, encoding and muxing %.1f s; %d CPUs available)",
                  frames, width, height, device, encoder or VIDEO_ENCODERS[codec], elapsed, analysis,
@@ -299,6 +310,9 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     def run(device):
         # NVENC does not depend on the render device, so a CPU retry still uses it.
         encoder = _nvenc_encoder(codec, quality, width, height, fps, requested)
+        failure = _NVENC_FAILURES.get((NVENC_ENCODERS.get(codec), width, height))
+        if encoder is None and failure is not None:
+            _note(f"{NVENC_ENCODERS[codec]} unavailable, encoded with {VIDEO_ENCODERS[codec]}: {failure}")
         try:
             attempt(device, encoder)
             return
@@ -306,7 +320,12 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
             error = failure.__cause__
         # Leave the exception scope before retrying, so the failed attempt can be released.
         _nvenc_unavailable((encoder, width, height), error)
+        _note(f"{encoder} failed while encoding, encoded again with {VIDEO_ENCODERS[codec]}: {error}")
         attempt(device, None)
+
+    def _note(text):
+        if text not in report["fallbacks"]:
+            report["fallbacks"].append(text)
 
     device = torch.device(device or "cpu")
     if device.type != "cuda":
@@ -321,6 +340,28 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     # Leave the exception scope before retrying, so failed GPU tensors can be released.
     run(torch.device("cpu"))
     return frames
+
+
+def format_report(report):
+    """Plain-text summary of a render: what ran where, and where the time went."""
+    frames, total = report["frames"], report["total"]
+    device = report["device"] + (f" ({report['gpu']})" if report.get("gpu") else "")
+    attempt = report["analysis"] + report["rendering"] + report["encoding"]
+    lines = [
+        f"Video: {frames} frames, {report['width']}x{report['height']} at {report['fps']} fps, "
+        f"{report['style']}, {report['codec']} CRF {report['quality']} + {report['audio_codec']}",
+        f"Rendered on: {device}, {report['cpus']} CPUs available",
+        f"Encoder: {report['encoder']}",
+        f"Total: {total:.1f} s ({1000 * total / frames:.1f} ms per frame)",
+        f"  Analysis: {report['analysis']:.1f} s",
+        f"  Rendering: {report['rendering']:.1f} s",
+        f"  Encoding and muxing: {report['encoding']:.1f} s",
+    ]
+    if total - attempt >= .05:
+        lines.append(f"  Failed attempts and setup: {total - attempt:.1f} s")
+    lines.append("Fallbacks: none" if not report["fallbacks"] else "Fallbacks:")
+    lines += [f"  - {text}" for text in report["fallbacks"]]
+    return "\n".join(lines)
 
 
 def _cpu_count():

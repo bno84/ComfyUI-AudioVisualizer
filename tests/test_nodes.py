@@ -44,3 +44,10 @@ class StillTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReportTests(unittest.TestCase):
+    def test_the_report_is_a_second_output_and_names_the_version(self):
+        self.assertEqual(nodes.AudioVisualizer.RETURN_TYPES, ("VIDEO", "STRING"))
+        self.assertEqual(nodes.AudioVisualizer.RETURN_NAMES, ("video", "report"))
+        self.assertRegex(nodes.VERSION, r"^\d+\.\d+\.\d+$")
