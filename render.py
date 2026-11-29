@@ -121,6 +121,9 @@ def _streams(container, width, height, fps, codec, quality, audio_codec, bitrate
     if nvenc:
         video.bit_rate = 0
         video.options = _nvenc_options(quality)
+    elif codec == "h264":
+        # PyAV's default slice threading scales poorly; frame threads encode faster on 2+ cores.
+        video.codec_context.thread_type = "AUTO"
     elif codec == "vp9":
         video.bit_rate = 0
         video.options = {"deadline": "good", "cpu-used": "2", "row-mt": "1", "crf": str(quality)}
@@ -244,7 +247,8 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     started = time.perf_counter()
     report = {} if report is None else report
     report.update(frames=frames, width=width, height=height, fps=fps, style=style, codec=codec,
-                  quality=quality, audio_codec=audio_codec, cpus=_cpu_count(), fallbacks=[])
+                  quality=quality, audio_codec=audio_codec, cpus=_cpu_count(), cpu_quota=_cpu_quota(),
+                  fallbacks=[])
     measure_units = int(frames * MEASURE_SHARE / (1 - MEASURE_SHARE)) if style != "(none)" else 0
     total, shown = frames + measure_units, 0
 
@@ -303,9 +307,9 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
                       rendering=rendering[0] - analysis, encoding=elapsed - rendering[0],
                       total=time.perf_counter() - started)
         LOG.info("Audio Visualizer: %d frames at %dx%d rendered on %s, encoded with %s in %.1f s "
-                 "(analysis %.1f s, rendering %.1f s, encoding and muxing %.1f s; %d CPUs available)",
+                 "(analysis %.1f s, rendering %.1f s, encoding and muxing %.1f s; %s)",
                  frames, width, height, device, encoder or VIDEO_ENCODERS[codec], elapsed, analysis,
-                 rendering[0] - analysis, elapsed - rendering[0], _cpu_count())
+                 rendering[0] - analysis, elapsed - rendering[0], _cpu_text(report))
 
     def run(device):
         # NVENC does not depend on the render device, so a CPU retry still uses it.
@@ -350,7 +354,7 @@ def format_report(report):
     lines = [
         f"Video: {frames} frames, {report['width']}x{report['height']} at {report['fps']} fps, "
         f"{report['style']}, {report['codec']} CRF {report['quality']} + {report['audio_codec']}",
-        f"Rendered on: {device}, {report['cpus']} CPUs available",
+        f"Rendered on: {device}, {_cpu_text(report)}",
         f"Encoder: {report['encoder']}",
         f"Total: {total:.1f} s ({1000 * total / frames:.1f} ms per frame)",
         f"  Analysis: {report['analysis']:.1f} s",
@@ -362,6 +366,30 @@ def format_report(report):
     lines.append("Fallbacks: none" if not report["fallbacks"] else "Fallbacks:")
     lines += [f"  - {text}" for text in report["fallbacks"]]
     return "\n".join(lines)
+
+
+def _cpu_text(report):
+    quota = report.get("cpu_quota")
+    return f"{report['cpus']} CPUs available" + (f", CPU quota {quota:.2g}" if quota else "")
+
+
+def _cpu_quota():
+    """The container's CPU limit in cores (cgroup v2 or v1), or None when unlimited or unknown."""
+    try:
+        with open("/sys/fs/cgroup/cpu.max", encoding="ascii") as limit:
+            quota, period = limit.read().split()[:2]
+    except (OSError, ValueError):
+        try:
+            with open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", encoding="ascii") as q, \
+                    open("/sys/fs/cgroup/cpu/cpu.cfs_period_us", encoding="ascii") as p:
+                quota, period = q.read().strip(), p.read().strip()
+        except (OSError, ValueError):
+            return None
+    try:
+        quota, period = int(quota), int(period)
+    except ValueError:                      # "max": no limit
+        return None
+    return quota / period if quota > 0 and period > 0 else None
 
 
 def _cpu_count():

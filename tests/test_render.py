@@ -416,6 +416,21 @@ class RenderTest(unittest.TestCase):
                      "  Encoding and muxing: ", "Fallbacks: none"):
             self.assertIn(line, text)
 
+    def test_cpu_quota_is_read_from_the_cgroup(self):
+        from unittest.mock import mock_open
+        for content, expected in [("200000 100000\n", 2.0), ("150000 100000\n", 1.5), ("max 100000\n", None)]:
+            with self.subTest(content=content), patch("builtins.open", mock_open(read_data=content)):
+                self.assertEqual(R._cpu_quota(), expected)
+        with patch("builtins.open", side_effect=OSError):
+            self.assertIsNone(R._cpu_quota())
+        self.assertEqual(R._cpu_text({"cpus": 16, "cpu_quota": 1.5}), "16 CPUs available, CPU quota 1.5")
+        self.assertEqual(R._cpu_text({"cpus": 16, "cpu_quota": None}), "16 CPUs available")
+
+    def test_h264_uses_frame_threads(self):
+        # x264 records its settings in the stream; slice threading would show sliced_threads=1.
+        path, _ = self.render(style="(none)", data=tone(.2))
+        self.assertIn(b"sliced_threads=0", path.read_bytes())
+
     def test_nvenc_is_only_probed_for_nvidia_h264_and_h265(self):
         cuda = torch.device("cuda")
         with patch.dict(R._NVENC_FAILURES, clear=True):
