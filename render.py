@@ -386,7 +386,7 @@ def clean_bar_limit(width, mirrored):
 
 
 def thin_bars_warning(width, count, mirrored):
-    return f"{count} bars are too thin to render evenly. Use at most {clean_bar_limit(width, mirrored)}."
+    return f"Warning: {count} bars are too thin to encode well. Use at most {clean_bar_limit(width, mirrored)}."
 
 
 def format_report(report):

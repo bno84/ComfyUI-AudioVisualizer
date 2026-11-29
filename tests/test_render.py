@@ -461,9 +461,9 @@ class RenderTest(unittest.TestCase):
         report = {}
         with self.assertLogs(R.LOG, "WARNING") as logs:
             self.render(width=800, height=144, data=tone(.2), bar_count=128, stereo_mirror=True, report=report)
-        self.assertIn("128 bars are too thin to render evenly. Use at most 99.", logs.output[0])
+        self.assertIn("Warning: 128 bars are too thin to encode well. Use at most 99.", logs.output[0])
         self.assertEqual(report["notes"], [logs.records[0].args[0]])
-        self.assertIn("\nNotes:\n  - 128 bars are too thin", R.format_report(report))
+        self.assertIn("\nNotes:\n  - Warning: 128 bars are too thin", R.format_report(report))
         self.assertEqual(R.clean_bar_limit(400, True), 99)
 
     def test_quality_controls_and_legacy_override(self):
