@@ -6,11 +6,12 @@ const source = (await readFile(new URL('../web/preview.js', import.meta.url), 'u
   .replace('function draw(', 'export function draw(')
   .replace('class Preview {', 'export class Preview {')
   .replace('import { app } from "../../scripts/app.js";', 'const app = { registerExtension() {} };');
-const { bandLayout, mockLevels, draw, vignetteFactor, spectrumPanels, splineSegments, PREVIEW_CONTROLS, Preview, activeSource } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const { bandLayout, mockLevels, draw, vignetteFactor, spectrumPanels, splineSegments, PREVIEW_CONTROLS, Preview, activeSource,
+  barLayout, fittedSize, cleanBarLimit, thinBarsWarning, outputSize, barCountWarning, drawBarCountOutline } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
 test('the band sits where render.py puts it', () => {
   assert.deepEqual(bandLayout({ width: 1280, height: 720, bandHeight: 0.16, style: 'bars', dot: 12 }),
-    { x: 6, y: 720 - 116 - 3, w: 1274, h: 116, columns: 64, rows: 0, cell: 1274 / 64 });
+    { x: 0, y: 720 - 116 - 3, w: 1280, h: 116, columns: 64, rows: 0, cell: 19, left: 34, bar: 14 });
   assert.deepEqual(bandLayout({ width: 1280, height: 720, bandHeight: 0.2, style: 'dots', dot: 12 }),
     { x: 0, y: 720 - 144 - 3, w: 1280, h: 144, columns: 106, rows: 12, cell: 1280 / 106, rowHeight: 12, radius: 12 * 0.4 });
 });
@@ -139,7 +140,7 @@ test('stereo panels match renderer halves and odd-width center gaps for every st
       const panels = spectrumPanels(options, true, gap);
       const half = Math.floor((640-gap)/2);
       assert.deepEqual(panels.map(p => [p.origin, p.direction]), [[0, 1], [640, -1]]);
-      assert.deepEqual(panels[0].band, bandLayout({ ...options, width: half }));
+      assert.deepEqual(panels[0].band, bandLayout({ ...options, width: half, mirrored: true }));
       assert.deepEqual(panels[0].band, panels[1].band);
       const inner = panels[0].band.x + panels[0].band.w;
       assert.ok(640 - 2 * inner >= gap);
@@ -333,11 +334,9 @@ test('bar mock uses the selected count for each stereo half and keeps other styl
     const options = { width: 1028, height: 360, bandHeight: .35, dot: 17, style: 'bars', barCount: count };
     const panels = spectrumPanels(options, true, 0);
     for (const { band } of panels) {
-      assert.equal(band.columns, count);
-      assert.equal(band.cell, band.w/count);
-      assert.ok(band.cell > band.x);
-      const expectedMargin = 514 >= count*7 ? 6 : Math.max(1, Math.floor(514/(count*3)));
-      assert.equal(band.x, expectedMargin);
+      const { left, spacing, bar } = barLayout(514, count, true);
+      assert.deepEqual([band.columns, band.x, band.w, band.left, band.cell, band.bar], [count, 0, 514, left, spacing, bar]);
+      assert.ok(bar >= spacing - bar);
     }
     assert.equal(bandLayout({ ...options, style: 'spline' }).columns, 64);
     assert.equal(bandLayout({ ...options, style: 'dots' }).columns, Math.floor(1028/17));
@@ -351,4 +350,78 @@ test('a bypassed, muted or missing image source leaves the default still to the 
   for (const mode of [2, 4]) assert.equal(activeSource(node(loader(mode))), null);
   assert.equal(activeSource(node(null)), null);
   assert.equal(activeSource({ inputs: [] }), null);
+});
+
+
+// torch_render.bar_layout and fitted_size for the same inputs (left, spacing, bar, spare).
+const PYTHON_LAYOUTS = [
+  [400, 42, true, [23, 9, 7, 17]], [400, 32, true, [18, 12, 8, 12]], [400, 64, true, [17, 6, 4, 11]],
+  [400, 128, true, [144, 2, 1, 138]], [560, 42, true, [16, 13, 9, 10]], [1280, 64, false, [34, 19, 14, 57]],
+  [1920, 64, false, [35, 29, 23, 58]], [960, 64, true, [66, 14, 10, 60]], [640, 8, false, [7, 79, 73, 2]],
+  [640, 64, false, [33, 9, 7, 54]], [514, 256, true, [2, 2, 1, 0]], [1028, 256, false, [258, 2, 1, 505]],
+  [320, 64, false, [32, 4, 3, 53]],
+];
+
+test('mock bars use the renderer layout and fitted size', () => {
+  for (const [width, count, mirrored, [left, spacing, bar, spare]] of PYTHON_LAYOUTS) {
+    assert.deepEqual(barLayout(width, count, mirrored), { left, spacing, bar, spare }, `${width} ${count} ${mirrored}`);
+  }
+  assert.deepEqual(fittedSize(800, 1028, 42, true, 0), [766, 984]);
+  assert.deepEqual(fittedSize(1120, 1440, 42, true, 0), [1100, 1414]);
+  assert.deepEqual(fittedSize(1920, 1080, 64, false, 0), [1862, 1048]);
+  assert.equal(fittedSize(800, 1028, 128, true, 0), null);
+  assert.equal(fittedSize(640, 360, 8, false, 0), null);
+  assert.equal(cleanBarLimit(400, true), 98);
+});
+
+test('fit_still sizes the mock like the render, only for bars', () => {
+  const still = { naturalWidth: 800, naturalHeight: 1028 };
+  const node = (widgets) => ({ widgets: Object.entries(widgets).map(([name, value]) => ({ name, value })) });
+  assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 42, stereo_mirror: true }), still), [766, 984, true]);
+  assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 42, stereo_mirror: true, fit_still: false }), still), [800, 1028, false]);
+  assert.deepEqual(outputSize(node({ style: 'dots', bar_count: 42, stereo_mirror: true }), still), [800, 1028, false]);
+  assert.deepEqual(outputSize(node({ style: 'bars', bar_count: 42 }), { naturalWidth: 799, naturalHeight: 1027 }),
+    [...fittedSize(800, 1028, 42, false, 0), true]);
+});
+
+test('thin bars outline bar_count with the renderer warning as its tooltip', () => {
+  const still = { naturalWidth: 800, naturalHeight: 1028 };
+  const widgets = [{ name: 'style', value: 'bars' }, { name: 'bar_count', value: 128, last_y: 40 }, { name: 'stereo_mirror', value: true }];
+  const node = { widgets, size: [300, 400], setDirtyCanvas() {} };
+  const warning = barCountWarning(node, still);
+  assert.equal(warning, thinBarsWarning(400, 128, true));
+  assert.equal(warning, '128 bars leave 2 px per bar across 400 px per mirrored half; bars this thin look uneven '
+    + 'in yuv420p video. Use at most 98 bars for clean bars.');
+  widgets[1].value = 98;
+  assert.equal(barCountWarning(node, still), null);
+  widgets[0].value = 'dots';
+  widgets[1].value = 128;
+  assert.equal(barCountWarning(node, still), null);
+
+  const previousRatio = globalThis.devicePixelRatio;
+  globalThis.devicePixelRatio = 1;
+  try {
+    widgets[0].value = 'bars';
+    const strokes = [];
+    const ctx = { save() {}, restore() {}, beginPath() {}, stroke() { strokes.push(this.strokeStyle); },
+      roundRect(...args) { this.rect = args; } };
+    const preview = Object.create(Preview.prototype);
+    preview.node = { ...node, inputs: [{ name: 'image' }], getInputNode() { return { imgs: [{ ...still, complete: true, src: 's' }] }; },
+      setSize() {}, computeSize() { return [300, 400]; } };
+    preview.canvas = { clientWidth: 100, getBoundingClientRect() { return { width: 100 }; },
+      getContext() { return { save() {}, restore() {}, clearRect() {}, drawImage() {}, translate() {}, scale() {},
+        beginPath() {}, rect() {}, clip() {}, fillRect() {} }; } };
+    preview.update();
+    assert.equal(widgets[1].tooltip, warning);
+    drawBarCountOutline(preview.node, ctx);
+    assert.deepEqual(ctx.rect, [15, 40, 270, 20, 10]);
+    assert.equal(strokes.length, 1);
+    widgets[1].value = 64;
+    preview.update();
+    assert.equal(widgets[1].tooltip, undefined);
+    drawBarCountOutline(preview.node, ctx);
+    assert.equal(strokes.length, 1);
+  } finally {
+    globalThis.devicePixelRatio = previousRatio;
+  }
 });

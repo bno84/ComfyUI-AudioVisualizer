@@ -161,7 +161,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
            start=0.0, duration=0.0, fps=60, aac_bitrate=192, h264_crf=22, h265_crf=18, metadata=None, on_frame=None,
            band_height=DEFAULT_BAND, vignette=DEFAULT_VIGNETTE,
            fade_in=DEFAULT_FADE_IN, fade_out=DEFAULT_FADE_OUT, container="mp4", vp9_crf=20, stereo_mirror=False, stereo_gap=0, line_thickness=2.0, bar_count=64, device=None,
-           report=None):
+           report=None, fit_still=False):
     """Render MP4 or WebM using torch on the selected device. Inputs remain rgb24 and interleaved f32le bytes.
 
     band_height is the band's fraction of image height (0.1 to 0.9). gain 1.0
@@ -172,6 +172,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     each lasting 0 to 3 seconds; zero disables the corresponding fade.
     Progress/cancellation callbacks run during measurement and encoding. Return the frame count.
     A report dict, when given, receives the device, encoder, fallbacks and timings; see format_report.
+    fit_still downscales the still for bars, by at most 10% of its width, so identical bars fill the band.
     """
     if container not in CONTAINERS:
         raise ValueError(f"unknown container {container!r}")
@@ -188,6 +189,14 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
         raise ValueError(f"unsupported frame rate {fps!r}: choose 30 or 60")
     if width <= 0 or height <= 0 or width % 2 or height % 2:
         raise ValueError(f"image is {width}x{height}: yuv420p needs a positive even width and height")
+    notes = []
+    if (fit_still and style == "bars" and isinstance(bar_count, int) and 8 <= bar_count <= 256
+            and isinstance(stereo_gap, int) and stereo_gap >= 0 and len(pixels) == width * height * 3):
+        fitted = torch_render.fitted_size(width, height, bar_count, stereo_mirror, stereo_gap)
+        if fitted:
+            pixels = torch_render.resize_still(pixels, width, height, *fitted)
+            notes.append(f"Still downscaled from {width}x{height} to {fitted[0]}x{fitted[1]} so the bars fill the band")
+            width, height = fitted
     color = color.strip()
     band_h = 0
     if style != "(none)":
@@ -201,6 +210,10 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
             available = (width-stereo_gap)//2 if stereo_mirror else width
             if available < 2 * bar_count + 2:
                 raise ValueError(f"bar_count {bar_count} needs at least {2*bar_count+2} pixels per spectrum")
+            spacing = torch_render.bar_layout(available, bar_count, stereo_mirror)[1]
+            if spacing < torch_render.CLEAN_SPACING:
+                notes.append(thin_bars_warning(available, bar_count, stereo_mirror))
+                LOG.warning("Audio Visualizer: %s", notes[-1])
         if not COLOR.fullmatch(color):
             raise ValueError(f"color {color!r}: use #RRGGBB, 0xRRGGBB or RRGGBB, optionally followed by two alpha digits")
         band_h = 2 * round(height * band_height / 2)
@@ -253,7 +266,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
                   audio_seconds=len(audio) / audio.rate, sample_rate=audio.rate, channels=channels,
                   cpus=_cpu_count(), cpu_quota=_cpu_quota(), cpu_model=_cpu_model(),
                   versions=f"torch {torch.__version__}, PyAV {av.__version__}, FFmpeg {av.ffmpeg_version_info}",
-                  fallbacks=[])
+                  fallbacks=[], notes=notes)
     measure_units = int(frames * MEASURE_SHARE / (1 - MEASURE_SHARE)) if style != "(none)" else 0
     total, shown = frames + measure_units, 0
 
@@ -357,6 +370,24 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     return frames
 
 
+def clean_bar_limit(width, mirrored):
+    """The most bars a spectrum `width` pixels wide holds at clean spacing."""
+    count = width // torch_render.CLEAN_SPACING
+    while count > 1:
+        layout = torch_render.bar_layout(width, count, mirrored)
+        if layout and layout[1] >= torch_render.CLEAN_SPACING:
+            return count
+        count -= 1
+    return 0
+
+
+def thin_bars_warning(width, count, mirrored):
+    spacing = torch_render.bar_layout(width, count, mirrored)[1]
+    side = " per mirrored half" if mirrored else ""
+    return (f"{count} bars leave {spacing} px per bar across {width} px{side}; bars this thin look uneven "
+            f"in yuv420p video. Use at most {clean_bar_limit(width, mirrored)} bars for clean bars.")
+
+
 def format_report(report):
     """Plain-text summary of a render: what ran where, and where the time went."""
     frames, total, attempt = report["frames"], report["total"], report["attempt"]
@@ -396,6 +427,9 @@ def format_report(report):
         lines.append(f"  Other (progress updates, bookkeeping): {other:.1f} s")
     note = "runs alongside encoding" if report["device"].startswith("cuda") else "included in waiting above"
     lines.append(f"  Frame rendering busy time ({note}): {report['composition']:.1f} s")
+    if report.get("notes"):
+        lines.append("Notes:")
+        lines += [f"  - {text}" for text in report["notes"]]
     lines.append("Fallbacks: none" if not report["fallbacks"] else "Fallbacks:")
     lines += [f"  - {text}" for text in report["fallbacks"]]
     return "\n".join(lines)

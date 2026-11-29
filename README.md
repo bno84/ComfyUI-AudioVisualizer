@@ -135,6 +135,28 @@ mirroring is enabled. Each spectrum needs at least `2 * bar_count + 2` output
 pixels of width. The mock uses the same count and spacing. Other styles keep
 their existing frequency resolution.
 
+Every bar has the same whole-pixel width, and so does every gap. The gap is
+about a quarter of the bar spacing, from 1 to 6 pixels, so bars are always at
+least as wide as their gaps. Spacing below 6 pixels is always even: with odd
+spacing, every other bar would start on an odd pixel and lose color to 4:2:0
+chroma subsampling. Mirrored spectra use even gaps and keep half a gap on each
+side of the center, so the center gap matches the others. Unused width goes to
+the outer margins.
+
+`fit_still` (on by default, shown for bars) downscales the still so the bars
+fill the band exactly. It never upscales, removes at most 10% of the width,
+keeps the aspect ratio and skips spare widths under 4 pixels. The output video
+then has the fitted size, and the mock's caption shows it. Turn it off to keep
+the still's size; the bars are then centered with wider outer margins.
+
+Bars closer than 4 pixels apart look uneven in video. The mock then outlines
+`bar_count` and its tooltip names the largest clean bar count; renders log the
+same warning and add it to the report.
+
+Up to 0.9.3, bars followed FFmpeg's `geq` grid with fractional spacing and a
+fixed 6-pixel gap, so bar widths varied by a pixel. Bar heights still come from
+the same analysis and match the former renderer.
+
 ## Tests
 
 ```sh
@@ -145,7 +167,10 @@ node --test tests/*.mjs
 
 Use ComfyUI's Python environment if it already provides torch. Render tests
 use torch on the CPU and real PyAV encoders. They compare masks, band heights
-and raw YUV with frozen references from the former FFmpeg renderer. The
+and raw YUV with frozen references from the former FFmpeg renderer. Bar cases
+read each bar's height from the FFmpeg masks and compare them in the current
+layout; their frames are compared with `tests/bars-reference.npz`, frozen from
+this renderer when the layout changed. The
 fixtures use deterministic synthetic audio and an owner-generated glitch
 electronic FLAC distributed under this repository’s MIT licence.
 CI runs the same references on Linux, Windows and Apple Silicon, with minimum

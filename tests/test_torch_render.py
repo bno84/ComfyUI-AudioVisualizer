@@ -22,6 +22,33 @@ WIDTH, HEIGHT, BAND, GAP = 640, 360, 126, 13
 TESTS = Path(__file__).parent
 
 
+def ffmpeg_bar_heights(masks, width, count, stereo, gap):
+    """Per-bar heights read from FFmpeg masks drawn with the former geq grid.
+
+    That grid lit mod(X, W/columns) < W/columns - margin after a leading
+    margin; bar k starts at the first pixel past k * W/columns.
+    """
+    part = (width - gap) // 2 if stereo else width
+    x, inner, _, _, _ = T._band_geometry("bars", part, 17, count)
+    starts = [math.ceil(k * inner / count) for k in range(count)]
+    lit = masks.sum(axis=1)                         # lit rows per pixel column
+    if not stereo:
+        return [lit[:, starts]]
+    left = [x + start for start in starts]
+    return [lit[:, left], lit[:, [width - 1 - column for column in left]]]
+
+
+def bar_masks(heights, width, band, count, stereo, gap):
+    """The current bar layout drawn with the given per-bar heights."""
+    part = (width - gap) // 2 if stereo else width
+    raster = T.Band("bars", part, band, 0, part, count, 17, 2, 0, torch.device("cpu"), mirrored=stereo)
+    parts = [raster.mask(torch.as_tensor(h.astype(np.int64))).numpy() > 127 for h in heights]
+    if not stereo:
+        return parts[0]
+    middle = np.zeros((len(parts[0]), band, width - 2 * part), dtype=bool)
+    return np.concatenate((parts[0], middle, parts[1][..., ::-1]), axis=-1)
+
+
 def audio():
     t = np.arange(round(48000 * .56)) / 48000
     samples = [(.13 + .12*np.sin(14*t+c))*np.sin(2*np.pi*((110+c*440)*t+50*t*t))
@@ -38,6 +65,9 @@ class TorchRenderTest(unittest.TestCase):
         cls.device = torch.device("cpu")
         cls.reference = np.load(TESTS / "render-reference.npz", allow_pickle=False)
         cls.addClassCleanup(cls.reference.close)
+        # Bar frames changed with the identical-bar layout; see bars-reference.json.
+        cls.bar_frames = np.load(TESTS / "bars-reference.npz", allow_pickle=False)
+        cls.addClassCleanup(cls.bar_frames.close)
 
     def test_frozen_ffmpeg_frames(self):
         meta = json.loads((TESTS / "render-reference.json").read_text())
@@ -71,6 +101,16 @@ class TorchRenderTest(unittest.TestCase):
             with self.subTest(case=name):
                 mask_key = name + "_mask"
                 expected_masks = reference[mask_key] if mask_key in reference else None
+                frames = reference
+                if style == "bars":
+                    # FFmpeg drew these masks on the former grid. Keep their
+                    # heights and compare in the identical-bar layout instead.
+                    frames = self.bar_frames
+                    old_width = WIDTH if stereo else T._band_geometry("bars", WIDTH, 17, case["bars"])[1]
+                    old = np.unpackbits(expected_masks, axis=-1, count=old_width).astype(bool)
+                    gap = case.get("gap", GAP)
+                    heights = ffmpeg_bar_heights(old, WIDTH, case["bars"], stereo, gap)
+                    expected_masks = np.packbits(bar_masks(heights, WIDTH, BAND, case["bars"], stereo, gap), axis=-1)
                 match, mask_frames = None, 0
 
                 def compare_masks(first, batch):
@@ -92,7 +132,7 @@ class TorchRenderTest(unittest.TestCase):
                 for index, planes in enumerate(rendered):
                     if index in case["indices"]:
                         for channel, plane in enumerate(planes):
-                            diff = plane.astype(np.float64) - reference[f"{name}_{index}_{channel}"]
+                            diff = plane.astype(np.float64) - frames[f"{name}_{index}_{channel}"]
                             mae = max(mae, float(np.abs(diff).mean()))
                             mse = float(np.square(diff).mean())
                             if mse:

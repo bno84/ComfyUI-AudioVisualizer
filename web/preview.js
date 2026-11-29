@@ -4,34 +4,90 @@ import { app } from "../../scripts/app.js";
 // vignette and band layout, and a made-up spectrum whose loudest bar is `gain`
 // times the band height. It checks placement, not the audio.
 const NODE = "AudioVisualizer";
-const MARGIN = 6;          // render.py: gap between bars
-const BOTTOM_MARGIN = 3;   // render.py: gap below the band
+const MARGIN = 6;          // torch_render.py: outer margin and largest gap between bars
+const BOTTOM_MARGIN = 3;   // torch_render.py: gap below the band
 const PLACEHOLDER = [1280, 720];
+const CLEAN_SPACING = 4;   // torch_render.py: narrower spacing looks uneven in 4:2:0 video
+const FIT_LIMIT = 0.1;     // torch_render.py: fit_still removes at most this share of the width
+const FIT_MIN_SPARE = 4;
+
+// torch_render.bar_layout: identical whole-pixel bars across one spectrum.
+function barGap(spacing, mirrored) {
+  if (spacing < 4) return 1;
+  if (mirrored) return Math.min(MARGIN, 2 * Math.floor((spacing + 4) / 8));
+  return spacing >= 6 ? Math.min(MARGIN, Math.floor((spacing + 2) / 4)) : 1;
+}
+
+export function barLayout(width, count, mirrored) {
+  for (let edge = MARGIN; edge >= 0; edge--) {
+    const avail = width - edge * (mirrored ? 1 : 2);
+    for (let spacing = Math.floor((avail + MARGIN) / count); spacing > 1; spacing--) {
+      if (spacing < 6 && spacing % 2) continue;
+      const gap = barGap(spacing, mirrored);
+      const used = count * spacing - gap + (mirrored ? Math.floor((gap + 1) / 2) : 0);
+      if (used <= avail) {
+        const left = mirrored ? width - used : Math.floor((width - used) / 2);
+        return { left, spacing, bar: spacing - gap, spare: avail - used };
+      }
+    }
+  }
+  return null;
+}
+
+// torch_render.fitted_size: the downscaled size whose bars fill the band, or null.
+export function fittedSize(width, height, count, mirrored, gap) {
+  const part = mirrored ? Math.floor((width - gap) / 2) : width;
+  const layout = barLayout(part, count, mirrored);
+  if (!layout || layout.spare < FIT_MIN_SPARE) return null;
+  const fitted = mirrored ? width - 2 * layout.spare : width - layout.spare + ((width - layout.spare) % 2);
+  if (fitted === width || fitted < width * (1 - FIT_LIMIT)) return null;
+  return [fitted, Math.max(2, 2 * Math.floor((height * fitted) / width / 2 + 0.5))];
+}
+
+// render.clean_bar_limit: the most bars that keep clean spacing.
+export function cleanBarLimit(width, mirrored) {
+  for (let count = Math.floor(width / CLEAN_SPACING); count > 1; count--) {
+    if ((barLayout(width, count, mirrored)?.spacing ?? 0) >= CLEAN_SPACING) return count;
+  }
+  return 0;
+}
+
+// The renderer's warning for bars too thin for 4:2:0 video, or null.
+export function thinBarsWarning(width, count, mirrored) {
+  const layout = barLayout(width, count, mirrored);
+  if (!layout || layout.spacing >= CLEAN_SPACING) return null;
+  const side = mirrored ? " per mirrored half" : "";
+  return `${count} bars leave ${layout.spacing} px per bar across ${width} px${side}; bars this thin look uneven `
+    + `in yuv420p video. Use at most ${cleanBarLimit(width, mirrored)} bars for clean bars.`;
+}
 
 // The band in image pixels, as render.py lays it out.
-export function bandLayout({ width, height, bandHeight, style, dot, barCount = 64 }) {
+export function bandLayout({ width, height, bandHeight, style, dot, barCount = 64, mirrored = false }) {
   if (["(none)", "none"].includes(style)) return null;
-  width -= width % 2;
-  if (style === "bars" && width < 2 * barCount + 2) return null;
   const h = 2 * Math.round((height * bandHeight) / 2);   // showcqt needs an even height
   const y = height - h - BOTTOM_MARGIN;
+  if (style === "bars") {
+    // Bars span the whole spectrum width, which may be odd for a mirrored half.
+    if (width < 2 * barCount + 2) return null;
+    const { left, spacing, bar } = barLayout(width, barCount, mirrored);
+    return { x: 0, y, w: width, h, columns: barCount, rows: 0, cell: spacing, left, bar };
+  }
+  width -= width % 2;
   if (style === "dots") {
     const columns = Math.floor(width / dot), rows = Math.floor(h / dot);
     return { x: 0, y, w: width, h, columns, rows, cell: width / columns, rowHeight: h / rows, radius: dot * 0.4 };
   }
   const columns = style === "bars" ? barCount : 64;
-  const margin = style === "spline" ? 0 : width >= columns * (MARGIN + 1) ? MARGIN : Math.max(1, Math.floor(width / (columns * 3)));
-  const w = width - margin - ((width - margin) % 2);
-  return { x: margin, y, w, h, columns, rows: 0, cell: w / columns };
+  return { x: 0, y, w: width, h, columns, rows: 0, cell: width / columns };
 }
 
-export const PREVIEW_CONTROLS = ["style", "band_height", "dot_spacing", "color", "glow", "gain", "vignette", "stereo_mirror", "stereo_gap", "line_thickness", "bar_count"];
+export const PREVIEW_CONTROLS = ["style", "band_height", "dot_spacing", "color", "glow", "gain", "vignette", "stereo_mirror", "stereo_gap", "line_thickness", "bar_count", "fit_still"];
 
 export function spectrumPanels(options, mirrored, gap) {
   if (!mirrored) return [{ band: bandLayout(options), origin: 0, direction: 1 }];
   const half = Math.floor((options.width - gap) / 2);
   if (half < 128) return []; // The renderer rejects this configuration.
-  const band = bandLayout({ ...options, width: half });
+  const band = bandLayout({ ...options, width: half, mirrored: true });
   return [{ band, origin: 0, direction: 1 }, { band, origin: options.width, direction: -1 }];
 }
 
@@ -132,8 +188,26 @@ function value(node, name) {
   return node.widgets?.find((w) => w.name === name)?.value;
 }
 
+// The rendered video's size: the still's, unless fit_still downscales it for bars.
+export function outputSize(node, still) {
+  const [width, height] = still ? [still.naturalWidth + (still.naturalWidth % 2), still.naturalHeight + (still.naturalHeight % 2)] : PLACEHOLDER;
+  if ((value(node, "style") ?? "bars") !== "bars" || !(value(node, "fit_still") ?? true)) return [width, height, false];
+  const mirrored = value(node, "stereo_mirror") ?? false;
+  const fitted = fittedSize(width, height, value(node, "bar_count") ?? 64, mirrored, mirrored ? value(node, "stereo_gap") ?? 0 : 0);
+  return fitted ? [...fitted, true] : [width, height, false];
+}
+
+// The bar_count warning for the rendered size, or null.
+export function barCountWarning(node, still) {
+  if ((value(node, "style") ?? "bars") !== "bars") return null;
+  const [width] = outputSize(node, still);
+  const mirrored = value(node, "stereo_mirror") ?? false;
+  const part = mirrored ? Math.floor((width - (value(node, "stereo_gap") ?? 0)) / 2) : width;
+  return thinBarsWarning(part, value(node, "bar_count") ?? 64, mirrored);
+}
+
 function draw(canvas, node, still) {
-  const [width, height] = still ? [still.naturalWidth, still.naturalHeight] : PLACEHOLDER;
+  const [width, height] = outputSize(node, still);
   const style = value(node, "style") ?? "bars";
   const options = { width, height, style, bandHeight: value(node, "band_height") ?? 0.35, dot: value(node, "dot_spacing") ?? 17, barCount: value(node, "bar_count") ?? 64 };
   const panels = spectrumPanels(options, value(node, "stereo_mirror") ?? false, value(node, "stereo_gap") ?? 0);
@@ -206,7 +280,7 @@ function draw(canvas, node, still) {
           }
         } else {
           const top = band.h * (1 - shown);
-          g.fillRect(column * band.cell, top, band.cell - band.x, band.h - top);
+          g.fillRect(band.left + column * band.cell, top, band.bar, band.h - top);
         }
       });
     };
@@ -222,6 +296,34 @@ function draw(canvas, node, still) {
   }
   g.restore();
   return { width, height, band: band ?? null, panels };
+}
+
+// Outline bar_count and explain why in its tooltip; nothing is added to the
+// node, so its layout does not change. Vue nodes show the tooltip only.
+const WARNING_COLOR = "#e8a33d";
+
+function markBarCount(node, warning) {
+  const widget = node.widgets?.find((w) => w.name === "bar_count");
+  if (!widget || (widget.audioVisualizerWarning ?? null) === warning) return;
+  widget.audioVisualizerWarning = warning;
+  if (warning) widget.tooltip = warning;
+  else delete widget.tooltip;
+  node.setDirtyCanvas?.(true, false);
+}
+
+export function drawBarCountOutline(node, ctx) {
+  const widget = node.widgets?.find((w) => w.name === "bar_count");
+  const y = widget?.last_y ?? widget?.y;
+  if (!widget?.audioVisualizerWarning || widget.hidden || y == null) return;
+  const height = globalThis.LiteGraph?.NODE_WIDGET_HEIGHT ?? 20;
+  const margin = 15;
+  ctx.save();
+  ctx.strokeStyle = WARNING_COLOR;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(margin, y, node.size[0] - 2 * margin, height, height / 2);
+  ctx.stroke();
+  ctx.restore();
 }
 
 class Preview {
@@ -259,10 +361,15 @@ class Preview {
     const key = JSON.stringify([still?.src, width, names.map((n) => value(this.node, n))]);
     if (key === this.key || !width) return;
     this.key = key;
-    const aspect = still ? still.naturalHeight / still.naturalWidth : PLACEHOLDER[1] / PLACEHOLDER[0];
+    const [outputWidth, outputHeight, fitted] = outputSize(this.node, still);
+    const aspect = outputHeight / outputWidth;
     this.canvas.width = width;
     this.canvas.height = Math.round(width * aspect);
     draw(this.canvas, this.node, still);
+    if (this.caption) this.caption.textContent = fitted
+      ? `Mock spectrum · still downscaled to ${outputWidth}×${outputHeight} so the bars fill the band`
+      : "Mock spectrum";
+    markBarCount(this.node, barCountWarning(this.node, still));
     if (aspect !== this.aspect) {
       this.aspect = aspect;
       this.node.setSize([this.node.size[0], this.node.computeSize()[1]]);
@@ -283,6 +390,7 @@ app.registerExtension({
     nodeType.prototype.onDrawForeground = function (...args) {
       const result = onDrawForeground?.apply(this, args);
       this.audioVisualizerPreview?.update();
+      if (args[0]) drawBarCountOutline(this, args[0]);
       return result;
     };
   },

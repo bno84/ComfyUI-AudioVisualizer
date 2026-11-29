@@ -383,6 +383,81 @@ class RenderTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pixels per spectrum"):
             self.render(bar_count=256, stereo_mirror=True)
 
+    def test_bars_are_identical_whole_pixel_runs(self):
+        def runs(row):
+            edges = np.flatnonzero(np.diff(np.concatenate(([0], row.astype(np.int8), [0]))))
+            starts, ends = edges[::2], edges[1::2]
+            return ends - starts, starts[1:] - ends[:-1], starts[0], len(row) - ends[-1]
+
+        for width, count, mirrored in [(400, 42, True), (560, 42, True), (400, 32, True), (400, 64, True),
+                                       (400, 128, True), (640, 8, False), (640, 64, False), (1920, 64, False),
+                                       (1028, 256, False), (514, 256, True), (130, 64, False)]:
+            with self.subTest(width=width, count=count, mirrored=mirrored):
+                left, spacing, bar, spare = T.bar_layout(width, count, mirrored)
+                lit = T.Band("bars", width, 4, 0, width, count, 17, 2, 0, torch.device("cpu"),
+                             mirrored=mirrored).grid.numpy() > 127
+                bars, gaps, before, after = runs(lit)
+                self.assertEqual(len(bars), count)
+                self.assertEqual(set(bars), {bar})
+                self.assertEqual(set(gaps), {spacing - bar})
+                self.assertGreaterEqual(bar, spacing - bar)
+                if spacing < 6:
+                    self.assertEqual(spacing % 2, 0)
+                if mirrored:
+                    # Half a gap at the inner edge: the two halves meet one gap apart.
+                    self.assertEqual(after, (spacing - bar + 1) // 2)
+                    self.assertEqual((spacing - bar) % 2 if spacing >= 4 else 0, 0)
+                else:
+                    self.assertLessEqual(abs(before - after), 1)
+                if width >= count * 8:
+                    self.assertGreaterEqual(before if mirrored else min(before, after), T.MARGIN)
+
+    def test_fit_still_only_downscales_until_bars_fill_the_band(self):
+        self.assertEqual(T.fitted_size(800, 1028, 42, True, 0), (766, 984))
+        for width, height, count, mirrored, gap in [(800, 1028, 42, True, 0), (1120, 1440, 42, True, 0),
+                                                    (1920, 1080, 64, False, 0), (1280, 720, 64, False, 0),
+                                                    (1280, 720, 32, True, 13), (1000, 1000, 100, False, 0)]:
+            with self.subTest(width=width, count=count, mirrored=mirrored, gap=gap):
+                fitted = T.fitted_size(width, height, count, mirrored, gap)
+                self.assertIsNotNone(fitted)
+                fitted_width, fitted_height = fitted
+                self.assertLess(fitted_width, width)
+                self.assertGreaterEqual(fitted_width, width * (1 - T.FIT_LIMIT))
+                self.assertEqual((fitted_width % 2, fitted_height % 2), (0, 0))
+                self.assertLessEqual(abs(fitted_height / fitted_width - height / width), 2 / fitted_width)
+                part = (fitted_width - gap) // 2 if mirrored else fitted_width
+                self.assertLessEqual(T.bar_layout(part, count, mirrored)[3], 1)
+                self.assertEqual(T.bar_layout(part, count, mirrored)[1:3],
+                                 T.bar_layout((width - gap) // 2 if mirrored else width, count, mirrored)[1:3])
+        # Too little spare width to be worth resampling, or more than the limit.
+        self.assertIsNone(T.fitted_size(640, 360, 8, False, 0))
+        self.assertIsNone(T.fitted_size(800, 1028, 128, True, 0))
+
+    def test_fit_still_resizes_the_video_and_reports_it(self):
+        for fit, size in ((True, (766, 984)), (False, (800, 1028))):
+            with self.subTest(fit=fit):
+                report = {}
+                path, _ = self.render(width=800, height=1028, data=tone(.2), bar_count=42, stereo_mirror=True,
+                                      fit_still=fit, report=report)
+                with av.open(str(path)) as source:
+                    stream = source.streams.video[0]
+                    self.assertEqual((stream.width, stream.height), size)
+                self.assertEqual((report["width"], report["height"]), size)
+                notes = [note for note in report["notes"] if "downscaled" in note]
+                self.assertEqual(len(notes), int(fit))
+        report = {}
+        self.render(width=640, height=360, data=tone(.2), fit_still=True, style="dots", report=report)
+        self.assertEqual((report["width"], report["height"]), (640, 360))
+
+    def test_thin_bars_are_rendered_with_a_warning(self):
+        report = {}
+        with self.assertLogs(R.LOG, "WARNING") as logs:
+            self.render(width=800, height=144, data=tone(.2), bar_count=128, stereo_mirror=True, report=report)
+        self.assertIn("Use at most 98 bars", logs.output[0])
+        self.assertEqual(report["notes"], [logs.records[0].args[0]])
+        self.assertIn("\nNotes:\n  - 128 bars leave 2 px per bar", R.format_report(report))
+        self.assertEqual(R.clean_bar_limit(400, True), 98)
+
     def test_quality_controls_and_legacy_override(self):
         for options, expected in [
             ({}, 18), ({"codec": "h264"}, 22),

@@ -41,6 +41,7 @@ export function updateWidgets(node) {
   for (const [name, visible] of [
     ...["color", "band_height", "gain", "glow", "trail", "stereo_mirror"].map(name => [name, !["(none)", "none"].includes(value("style"))]),
     ["bar_count", value("style") === "bars"],
+    ["fit_still", value("style") === "bars"],
     ["line_thickness", value("style") === "spline"],
     ["stereo_gap", value("stereo_mirror") && !["(none)", "none"].includes(value("style"))],
     ["dot_spacing", value("style") === "dots"],
@@ -88,6 +89,12 @@ app.registerExtension({
         const result = previous?.apply(this, args);
         if (hook === "onNodeCreated") {
           defaults.set(this, Object.fromEntries(this.widgets.map((w) => [w.name, w.value])));
+          // fit_still is optional for older API prompts; show it beside bar_count.
+          const fit = this.widgets.findIndex((w) => w.name === "fit_still");
+          if (fit >= 0) {
+            const [widget] = this.widgets.splice(fit, 1);
+            this.widgets.splice(this.widgets.findIndex((w) => w.name === "bar_count") + 1, 0, widget);
+          }
           addSeparator(this, "fps");
           addSeparator(this, "container");
         }

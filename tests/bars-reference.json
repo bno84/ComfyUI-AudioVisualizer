@@ -1,0 +1,12 @@
+{
+  "description": "Raw YUV planes for the bar cases of render-reference.json, rendered by torch_render on the CPU after bars became identical whole-pixel runs. Cases, inputs and frame indices match the FFmpeg references; the tests still check every bar height against the FFmpeg masks.",
+  "parent_commit": "9fba227",
+  "torch": "2.13.0+rocm10.2.0",
+  "pyav": "19.0.2",
+  "architecture": "x86_64",
+  "cases": [
+    "bars30",
+    "real-bars",
+    "real-stereo-effects"
+  ]
+}

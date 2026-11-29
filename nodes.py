@@ -50,7 +50,7 @@ class AudioVisualizer:
                                                                     "output; image and audio aren't requested"}),
                 "filename_prefix": ("STRING", {"default": "video/song_visualizer"}),
                 "style": (list(R.STYLES), {"tooltip": "bars: adjustable bar count. dots: LED matrix. spline: smooth spectrum line. (none): still image and audio only"}),
-                "bar_count": ("INT", {"default": 64, "min": 8, "max": 256, "tooltip": "Number of bars per spectrum (per side with stereo mirroring). Needs at least two output pixels per bar plus margins."}),
+                "bar_count": ("INT", {"default": 64, "min": 8, "max": 256, "tooltip": "Number of bars per spectrum (per side with stereo mirroring). Needs at least two output pixels per bar plus margins; bars under four pixels apart look uneven in video."}),
                 "line_thickness": ("FLOAT", {"default": 2.0, "min": 1.0, "max": 32.0, "step": 0.5, "tooltip": "Spline stroke thickness in output-image pixels."}),
                 "stereo_mirror": ("BOOLEAN", {"default": False, "tooltip": "Left/right channels mirrored horizontally; bass outside, treble toward the center. Mono repeats."}),
                 "stereo_gap": ("INT", {"default": 0, "min": 0, "max": 8192, "tooltip": "Center gap in pixels; each half needs at least 128 pixels."}),
@@ -97,11 +97,14 @@ class AudioVisualizer:
                 "crf": ("INT", {"default": -1, "min": -1, "max": 51,
                                 "tooltip": "Legacy workflow CRF; migrated to the selected codec control"}),
             },
-            # Player info, link-only: unconnected or empty means nothing is written.
+            # Optional so API prompts saved before it still validate; the
+            # frontend shows it beside bar_count.
             "optional": {
+                "fit_still": ("BOOLEAN", {"default": True, "tooltip": "Downscale the still slightly, by at most 10% of its width, so identical bars fill the band without extra margins. Never upscales. Off keeps the still's size and centers the bars."}),
                 "image": ("IMAGE", {"lazy": True, "tooltip": "the still; sets the video size, odd sides +1px "
                                                              "(first image of a batch). Unconnected or bypassed: "
                                                              "the pack's default still, 1280x720"}),
+                # Player info, link-only: unconnected or empty means nothing is written.
                 "title": ("STRING", {"forceInput": True, "tooltip": "Video title; players such as Dragon Player show it."}),
                 "artist": ("STRING", {"forceInput": True, "tooltip": "Video artist."}),
                 "comment": ("STRING", {"forceInput": True, "tooltip": "Video comment, such as the music style."}),
@@ -131,7 +134,7 @@ class AudioVisualizer:
             band_height=R.DEFAULT_BAND, vignette=R.DEFAULT_VIGNETTE,
             fade_in=R.DEFAULT_FADE_IN, fade_out=R.DEFAULT_FADE_OUT, title="", artist="", comment="", lyrics="",
             container="mp4", vp9_crf=20, stereo_mirror=False, stereo_gap=0, line_thickness=2.0, bar_count=64,
-            image=None):
+            image=None, fit_still=True):
         if not enabled:
             return {"ui": {}, "result": (ExecutionBlocker(None), "Audio Visualizer disabled: nothing rendered.")}
         import comfy.model_management as mm
@@ -173,7 +176,7 @@ class AudioVisualizer:
                  start=start, duration=duration,
                  fps=fps, aac_bitrate=aac_bitrate, h264_crf=h264_crf, h265_crf=h265_crf, metadata=metadata, on_frame=on_frame,
                  band_height=band_height, vignette=vignette, fade_in=fade_in, fade_out=fade_out,
-                 container=container, vp9_crf=vp9_crf, stereo_mirror=stereo_mirror, stereo_gap=stereo_gap, line_thickness=line_thickness, bar_count=bar_count,
+                 container=container, vp9_crf=vp9_crf, stereo_mirror=stereo_mirror, stereo_gap=stereo_gap, line_thickness=line_thickness, bar_count=bar_count, fit_still=fit_still,
                  device=device if device.type == "cuda" else "cpu", report=report)
         text = f"Audio Visualizer {VERSION}\n{R.format_report(report)}"
         return {"ui": {"images": [{"filename": file, "subfolder": subfolder, "type": "output"}], "animated": (True,)},

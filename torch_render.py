@@ -52,6 +52,70 @@ def _band_geometry(style, width, dot, bar_count):
     return x, inner, columns, max(1, round(columns * 12 / 64)), margin
 
 
+MAX_GAP = 6
+CLEAN_SPACING = 4       # narrower spacing leaves bars too thin for 4:2:0 color
+FIT_LIMIT = .1          # largest share of the still's width that fitting may remove
+FIT_MIN_SPARE = 4       # smaller spare widths are not worth resampling the still
+
+
+def _bar_gap(spacing, mirrored):
+    # About a quarter of the spacing, at most the original 6 px gap. Mirrored
+    # spectra use even gaps so that the center gap matches the others.
+    if spacing < 4:
+        return 1
+    if mirrored:
+        return min(MAX_GAP, 2 * ((spacing + 4) // 8))
+    return min(MAX_GAP, (spacing + 2) // 4) if spacing >= 6 else 1
+
+
+def bar_layout(width, count, mirrored):
+    """Lay out identical whole-pixel bars across one spectrum `width` pixels wide.
+
+    Return (left, spacing, bar, spare): bar k covers `bar` pixels from
+    left + k*spacing, and `spare` is the width left beyond the outer margins.
+    Spacing below six pixels is even, so every bar has the same chroma
+    alignment. Mirrored spectra end half a gap before their inner (right)
+    edge. Outer margins shrink below six pixels only when the bars need it.
+    Return None when the spectrum cannot hold two pixels per bar.
+    """
+    for edge in range(MARGIN, -1, -1):
+        avail = width - edge * (1 if mirrored else 2)
+        for spacing in range((avail + MAX_GAP) // count, 1, -1):
+            if spacing < 6 and spacing % 2:
+                continue
+            gap = _bar_gap(spacing, mirrored)
+            used = count * spacing - gap + ((gap + 1) // 2 if mirrored else 0)
+            if used <= avail:
+                left = width - used if mirrored else (width - used) // 2
+                return left, spacing, spacing - gap, avail - used
+    return None
+
+
+def fitted_size(width, height, count, mirrored, gap):
+    """The size at most `width` wide whose bars fill the band exactly, or None.
+
+    Only downscales, by at most FIT_LIMIT of the width, and keeps both sides
+    even for yuv420p.
+    """
+    part = (width - gap) // 2 if mirrored else width
+    layout = bar_layout(part, count, mirrored)
+    if layout is None or layout[3] < FIT_MIN_SPARE:
+        return None
+    spare = layout[3]
+    fitted = width - 2 * spare if mirrored else width - spare + (width - spare) % 2
+    if fitted == width or fitted < width * (1 - FIT_LIMIT):
+        return None
+    return fitted, max(2, 2 * int(height * fitted / width / 2 + .5))
+
+
+def resize_still(pixels, width, height, fitted, fitted_height):
+    """Downscale rgb24 bytes with antialiased bicubic filtering."""
+    image = torch.frombuffer(bytearray(pixels), dtype=torch.uint8).view(height, width, 3)
+    image = image.permute(2, 0, 1)[None].float()
+    image = F.interpolate(image, size=(fitted_height, fitted), mode="bicubic", antialias=True, align_corners=False)
+    return image[0].permute(1, 2, 0).round().clamp(0, 255).byte().contiguous().numpy().tobytes()
+
+
 def _downmix(data, layout, mirrored):
     if mirrored:
         # Each half follows the CPU graph's mono-to-stereo rematrix.
@@ -322,19 +386,25 @@ def _nearest(source, target, device):
 class Band:
     """Rasterize a reduced spectrum into the selected mask geometry."""
 
-    def __init__(self, style, width, height, x, inner, columns, dot, thickness, margin, device):
+    def __init__(self, style, width, height, x, inner, columns, dot, thickness, margin, device, mirrored=False):
         self.style, self.width, self.height = style, width, height
         self.x, self.inner, self.thickness = x, inner, thickness
         self.rows = height // dot if style == "dots" else height
         if style == "spline":
             return
-        self.x_index = _nearest(max(1, columns), inner, device)
         self.y_index = _nearest(self.rows, height, device)
+        if style == "bars":
+            # Identical bars across the whole spectrum width; see bar_layout.
+            left, spacing, bar, _ = bar_layout(inner, columns, mirrored)
+            px = torch.arange(inner, device=device) - left
+            column = px.div(spacing, rounding_mode="floor")
+            self.x_index = column.clamp(0, columns - 1)
+            self.grid = ((px >= 0) & (px.remainder(spacing) < bar) & (column < columns)).byte() * 255
+            return
+        self.x_index = _nearest(max(1, columns), inner, device)
         dtype = torch.float64
         px = torch.arange(inner, device=device, dtype=dtype)
-        if style == "bars":
-            self.grid = (px.remainder(inner / columns) < inner / columns - margin).byte() * 255
-        elif not columns:
+        if not columns:
             # The CPU grid is empty when a dot is wider than the image.
             self.grid = torch.zeros((height, inner), device=device, dtype=torch.uint8)
         elif style == "dots":
@@ -597,8 +667,14 @@ def render_frames(pixels, width, height, audio, rate, layout, style, band_h, dot
         if progress:
             progress(frames, frames)
         repeated_after = regular
-        band = Band(style, part_width if stereo else (width if style == "spline" else inner),
-                      band_h, x if stereo else 0, inner, columns, dot, thickness, margin, device)
+        if style == "bars":
+            # The analysis keeps the original geometry; only the bar raster
+            # spans the whole spectrum width.
+            band = Band(style, part_width, band_h, 0, part_width, columns, dot, thickness, margin, device,
+                        mirrored=stereo)
+        else:
+            band = Band(style, part_width if stereo else (width if style == "spline" else inner),
+                        band_h, x if stereo else 0, inner, columns, dot, thickness, margin, device)
 
         def masks(first, last):
             if not regular:
@@ -629,7 +705,7 @@ def render_frames(pixels, width, height, audio, rate, layout, style, band_h, dot
                 on_mask(first, result)
             return result
 
-        if stereo or style == "spline":
+        if stereo or style in ("spline", "bars"):
             x, inner = 0, width
     composition = Composition(pixels, width, height, band_h, BOTTOM_MARGIN, x, inner,
                                 color, glow, trail, vignette, fades, device)
