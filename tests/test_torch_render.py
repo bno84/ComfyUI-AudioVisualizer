@@ -174,10 +174,10 @@ class TorchRenderTest(unittest.TestCase):
                 args = (self.reference["pixels"].tobytes(), WIDTH, HEIGHT, data.tobytes(), 48000, 2, path)
                 devices = []
 
-                def renderer(*args):
+                def renderer(*args, **kwargs):
                     device = args[-3].type
                     devices.append(device)
-                    cpu = original(*args[:-3], self.device, *args[-2:])
+                    cpu = original(*args[:-3], self.device, *args[-2:], **kwargs)
                     if device == "cpu":
                         return cpu
                     if stage == "setup":
@@ -209,8 +209,8 @@ class TorchRenderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "video.mp4"
 
-            def renderer(*args):
-                return original(*args[:-3], self.device, *args[-2:])
+            def renderer(*args, **kwargs):
+                return original(*args[:-3], self.device, *args[-2:], **kwargs)
 
             def cancel(current, total):
                 if current:

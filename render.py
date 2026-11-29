@@ -2,6 +2,8 @@
 import logging
 import math
 import os
+import functools
+import platform
 import re
 import time
 from fractions import Fraction
@@ -247,7 +249,11 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
     started = time.perf_counter()
     report = {} if report is None else report
     report.update(frames=frames, width=width, height=height, fps=fps, style=style, codec=codec,
-                  quality=quality, audio_codec=audio_codec, cpus=_cpu_count(), cpu_quota=_cpu_quota(),
+                  quality=quality, audio_codec=audio_codec, container=container,
+                  audio_bitrate=None if audio_codec == "flac" else (aac_bitrate if audio_codec == "aac" else audio_bitrate),
+                  audio_seconds=len(audio) / audio.rate, sample_rate=audio.rate, channels=channels,
+                  cpus=_cpu_count(), cpu_quota=_cpu_quota(), cpu_model=_cpu_model(),
+                  versions=f"torch {torch.__version__}, PyAV {av.__version__}, FFmpeg {av.ffmpeg_version_info}",
                   fallbacks=[])
     measure_units = int(frames * MEASURE_SHARE / (1 - MEASURE_SHARE)) if style != "(none)" else 0
     total, shown = frames + measure_units, 0
@@ -263,7 +269,10 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
         shown = 0
         if on_frame:
             on_frame(0, total)
-        began, rendering = time.perf_counter(), [0.0]
+        began, rendering, cpu_began = time.perf_counter(), [0.0], time.process_time()
+        timings = {"composition": 0.0}
+        if device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
 
         def analysis_progress(written, count):
             # Callback exceptions originate outside torch, even if they are RuntimeErrors.
@@ -288,13 +297,14 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
                 rendering[0] += time.perf_counter() - called
 
         rendered = renderer_call(
-            torch_render.render_frames, pixels, width, height, audio.data, audio.rate, av.AudioLayout(audio.layout),
+            functools.partial(torch_render.render_frames, timings=timings), pixels, width, height, audio.data, audio.rate, av.AudioLayout(audio.layout),
             style, band_h, dot, fps, gain, color, glow, trail, vignette, fade_in, fade_out, stereo_mirror,
             stereo_gap, line_thickness, bar_count, device, frames, analysis_progress if on_frame else None)
         analysis = rendering[0]
         try:
             _write(output, container, metadata, width, height, fps, codec, quality, audio_codec, bitrate,
-                   audio, frames, fade_in, renderer_call, rendered, on_frame, measure_units, total, encoder)
+                   audio, frames, fade_in, renderer_call, rendered, on_frame, measure_units, total, encoder,
+                   timings)
         except av.error.FFmpegError as error:
             if encoder is None:
                 raise
@@ -302,14 +312,17 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
         finally:
             rendered.close()
         elapsed = time.perf_counter() - began
-        report.update(device=str(device), gpu=torch.cuda.get_device_name(device) if device.type == "cuda" else None,
-                      encoder=encoder or VIDEO_ENCODERS[codec], analysis=analysis,
-                      rendering=rendering[0] - analysis, encoding=elapsed - rendering[0],
-                      total=time.perf_counter() - started)
+        cuda = device.type == "cuda"
+        report.update(device=str(device), gpu=torch.cuda.get_device_name(device) if cuda else None,
+                      gpu_peak=torch.cuda.max_memory_allocated(device) if cuda else None,
+                      encoder=encoder or VIDEO_ENCODERS[codec], encoder_settings=_encoder_settings(codec, encoder),
+                      before=began - started, analysis=analysis, waiting=rendering[0] - analysis,
+                      attempt=elapsed, cpu_time=time.process_time() - cpu_began,
+                      output_bytes=os.path.getsize(output), total=time.perf_counter() - started, **timings)
         LOG.info("Audio Visualizer: %d frames at %dx%d rendered on %s, encoded with %s in %.1f s "
-                 "(analysis %.1f s, rendering %.1f s, encoding and muxing %.1f s; %s)",
-                 frames, width, height, device, encoder or VIDEO_ENCODERS[codec], elapsed, analysis,
-                 rendering[0] - analysis, elapsed - rendering[0], _cpu_text(report))
+                 "(analysis %.1f s, waiting for frames %.1f s, video encoding %.1f s, CPU time %.1f s; %s)",
+                 frames, width, height, device, report["encoder"], elapsed, analysis, report["waiting"],
+                 report["video"], report["cpu_time"], _cpu_text(report))
 
     def run(device):
         # NVENC does not depend on the render device, so a CPU retry still uses it.
@@ -348,29 +361,69 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
 
 def format_report(report):
     """Plain-text summary of a render: what ran where, and where the time went."""
-    frames, total = report["frames"], report["total"]
+    frames, total, attempt = report["frames"], report["total"], report["attempt"]
+    seconds = frames / report["fps"]
+    audio = f" + {report['audio_codec']}" + (f" {report['audio_bitrate']} kbps" if report["audio_bitrate"] else "")
+    size = report["output_bytes"]
     device = report["device"] + (f" ({report['gpu']})" if report.get("gpu") else "")
-    attempt = report["analysis"] + report["rendering"] + report["encoding"]
-    lines = [
-        f"Video: {frames} frames, {report['width']}x{report['height']} at {report['fps']} fps, "
-        f"{report['style']}, {report['codec']} CRF {report['quality']} + {report['audio_codec']}",
-        f"Rendered on: {device}, {_cpu_text(report)}",
-        f"Encoder: {report['encoder']}",
-        f"Total: {total:.1f} s ({1000 * total / frames:.1f} ms per frame)",
-        f"  Analysis: {report['analysis']:.1f} s",
-        f"  Rendering: {report['rendering']:.1f} s",
-        f"  Encoding and muxing: {report['encoding']:.1f} s",
+    if report.get("gpu_peak") is not None:
+        device += f", peak GPU memory {report['gpu_peak'] / 2**20:.0f} MiB"
+    cpu = report.get("cpu_model") or "CPU"
+    busy = report["cpu_time"] / attempt if attempt else 0
+    steps = [
+        ("Checks and failed attempts before the final render", report["before"]),
+        ("Spectrum analysis and level measurement", report["analysis"]),
+        ("Waiting for rendered frames", report["waiting"]),
+        ("Handing frames to the encoder", report["handoff"]),
+        ("Video encoding and muxing", report["video"]),
+        ("Audio encoding and muxing", report["audio"]),
+        ("Finishing the file", report["finish"]),
     ]
-    if total - attempt >= .05:
-        lines.append(f"  Failed attempts and setup: {total - attempt:.1f} s")
+    other = total - sum(value for _, value in steps)
+    lines = [
+        f"Output: {frames} frames ({seconds:.1f} s) at {report['width']}x{report['height']}, {report['fps']} fps, "
+        f"{report['style']}; {report['codec']} CRF {report['quality']}{audio} in {report['container']}; "
+        f"{size / 1e6:.1f} MB ({8 * size / seconds / 1e6:.2f} Mbit/s)",
+        f"Audio: {report['audio_seconds']:.1f} s at {report['sample_rate']} Hz, {report['channels']} channels",
+        f"Renderer: {device}",
+        f"Encoder: {report['encoder']} ({report['encoder_settings']})",
+        f"CPU: {cpu}; {_cpu_text(report)}; {report['cpu_time']:.1f} s CPU time, "
+        f"{busy:.1f} cores busy on average",
+        f"Software: {report['versions']}",
+        "",
+        f"Time: {total:.1f} s, {1000 * total / frames:.1f} ms per frame, {seconds / total:.1f}x realtime",
+    ]
+    lines += [f"  {label}: {value:.1f} s" for label, value in steps if value >= .05 or label.startswith(("Spectrum", "Waiting", "Video"))]
+    if other >= .05:
+        lines.append(f"  Other (progress updates, bookkeeping): {other:.1f} s")
+    note = "runs alongside encoding" if report["device"].startswith("cuda") else "included in waiting above"
+    lines.append(f"  Frame rendering busy time ({note}): {report['composition']:.1f} s")
     lines.append("Fallbacks: none" if not report["fallbacks"] else "Fallbacks:")
     lines += [f"  - {text}" for text in report["fallbacks"]]
     return "\n".join(lines)
 
 
+def _encoder_settings(codec, encoder):
+    if encoder is not None:
+        return "NVENC preset p4, constant quality"
+    return {"h264": "veryfast preset, frame threads", "h265": "slow preset",
+            "vp9": "good deadline, cpu-used 2, row multithreading"}[codec]
+
+
+def _cpu_model():
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as info:
+            for line in info:
+                if line.startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor() or None
+
+
 def _cpu_text(report):
     quota = report.get("cpu_quota")
-    return f"{report['cpus']} CPUs available" + (f", CPU quota {quota:.2g}" if quota else "")
+    return f"{report['cpus']} CPUs available" + (f", quota {quota:.2g} CPUs" if quota else ", no CPU quota")
 
 
 def _cpu_quota():
@@ -412,7 +465,8 @@ class _RetryWithoutNVENC(Exception):
 
 
 def _write(output, format_name, metadata, width, height, fps, codec, quality, audio_codec, bitrate,
-           audio, frames, fade_in, renderer_call, rendered, on_frame, measure_units, total, encoder=None):
+           audio, frames, fade_in, renderer_call, rendered, on_frame, measure_units, total, encoder=None,
+           timings=None):
     # Reserve a random sibling with normal output permissions, respecting the umask.
     # mkstemp's owner-only mode would survive os.replace and break shared outputs.
     # Close the fd before PyAV opens it, including on Windows.
@@ -420,6 +474,12 @@ def _write(output, format_name, metadata, width, height, fps, codec, quality, au
     temporary = os.path.join(os.path.dirname(os.path.abspath(output)),
                              f".audio-viz-{os.urandom(16).hex()}.{format_name}")
     os.close(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+    timings = {} if timings is None else timings
+    for key in ("handoff", "video", "audio", "finish"):
+        timings.setdefault(key, 0.0)
+
+    def timed(key, since):
+        timings[key] += time.perf_counter() - since
     try:
         options = ({"movflags": "+faststart+use_metadata_tags"} if format_name == "mp4"
                    else {"cues_to_front": "1"})
@@ -430,8 +490,10 @@ def _write(output, format_name, metadata, width, height, fps, codec, quality, au
 
             def encode_audio(frame):
                 # AudioStream resamples to the encoder's sample format/rate.
+                since = time.perf_counter()
                 for packet in sound.encode(frame):
                     container.mux(packet)
+                timed("audio", since)
 
             positions = iter(range(0, len(audio), CHUNK_SAMPLES))
             position = next(positions, None)
@@ -439,24 +501,34 @@ def _write(output, format_name, metadata, width, height, fps, codec, quality, au
                 while position is not None and position / audio.rate < n / fps + .1:
                     encode_audio(audio.frame(position))
                     position = next(positions, None)
-                frame = _video_frame(renderer_call(next, rendered), width, height)
+                planes = renderer_call(next, rendered)
+                since = time.perf_counter()
+                frame = _video_frame(planes, width, height)
                 frame.pts, frame.time_base = n, Fraction(1, fps)
                 if n == math.ceil(fade_in * fps) + 1:
                     frame.pict_type = av.video.frame.PictureType.I
+                timed("handoff", since)
+                since = time.perf_counter()
                 for packet in video.encode(frame):
                     container.mux(packet)
+                timed("video", since)
                 if on_frame:
                     on_frame(measure_units + n + 1, total)
             if position is not None:
                 encode_audio(audio.frame(position))
             for position in positions:
                 encode_audio(audio.frame(position))
+            since = time.perf_counter()
             for packet in video.encode():
                 container.mux(packet)
+            timed("video", since)
             encode_audio(None)
+            since = time.perf_counter()
+        # Closing writes the index; MP4 FastStart then moves it to the front.
+        os.replace(temporary, output)
+        timed("finish", since)
         if on_frame:
             on_frame(total, total)
-        os.replace(temporary, output)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)

@@ -404,16 +404,22 @@ class RenderTest(unittest.TestCase):
 
     def test_report_breaks_down_the_render(self):
         report = {}
-        _, count = self.render(style="bars", data=tone(.5), report=report)
+        path, count = self.render(style="bars", data=tone(.5), report=report, audio_codec="aac")
         self.assertEqual((report["frames"], report["device"], report["encoder"], report["fallbacks"]),
                          (count, "cpu", "libx264", []))
-        parts = report["analysis"] + report["rendering"] + report["encoding"]
-        self.assertGreater(report["encoding"], 0)
-        self.assertLessEqual(parts, report["total"] + 1e-6)
+        self.assertEqual(report["output_bytes"], path.stat().st_size)
+        steps = ("before", "analysis", "waiting", "handoff", "video", "audio", "finish")
+        self.assertTrue(all(report[key] >= 0 for key in steps + ("composition", "cpu_time")))
+        self.assertGreater(report["video"], 0)
+        self.assertLessEqual(sum(report[key] for key in steps), report["total"] + 1e-6)
         text = R.format_report(report)
-        self.assertTrue(text.startswith(f"Video: {count} frames, 640x144 at 30 fps, bars, h264 CRF 22 + flac"))
-        for line in ("Rendered on: cpu,", "Encoder: libx264", "  Analysis: ", "  Rendering: ",
-                     "  Encoding and muxing: ", "Fallbacks: none"):
+        self.assertTrue(text.startswith(f"Output: {count} frames (0.5 s) at 640x144, 30 fps, bars; "
+                                        "h264 CRF 22 + aac 192 kbps in mp4; "))
+        for line in ("Audio: 0.5 s at 48000 Hz, 1 channels", "Renderer: cpu",
+                     "Encoder: libx264 (veryfast preset, frame threads)", "cores busy on average",
+                     "Software: torch ", "x realtime", "  Spectrum analysis and level measurement: ",
+                     "  Waiting for rendered frames: ", "  Video encoding and muxing: ",
+                     "  Frame rendering busy time (included in waiting above): ", "Fallbacks: none"):
             self.assertIn(line, text)
 
     def test_cpu_quota_is_read_from_the_cgroup(self):
@@ -423,8 +429,8 @@ class RenderTest(unittest.TestCase):
                 self.assertEqual(R._cpu_quota(), expected)
         with patch("builtins.open", side_effect=OSError):
             self.assertIsNone(R._cpu_quota())
-        self.assertEqual(R._cpu_text({"cpus": 16, "cpu_quota": 1.5}), "16 CPUs available, CPU quota 1.5")
-        self.assertEqual(R._cpu_text({"cpus": 16, "cpu_quota": None}), "16 CPUs available")
+        self.assertEqual(R._cpu_text({"cpus": 16, "cpu_quota": 1.5}), "16 CPUs available, quota 1.5 CPUs")
+        self.assertEqual(R._cpu_text({"cpus": 16, "cpu_quota": None}), "16 CPUs available, no CPU quota")
 
     def test_h264_uses_frame_threads(self):
         # x264 records its settings in the stream; slice threading would show sliced_threads=1.

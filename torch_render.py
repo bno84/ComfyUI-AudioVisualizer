@@ -5,6 +5,7 @@ Only reduced spectra and a bounded batch of image bands are kept on device.
 """
 from concurrent.futures import ThreadPoolExecutor
 import math
+import time
 
 import numpy as np
 import torch
@@ -520,11 +521,14 @@ class Composition:
             result = tuple(plane.expand(last - first, -1, -1) for plane in self.still)
         return result, previous
 
-    def batches(self, masks, frames, repeated_after=None, size=8):
+    def batches(self, masks, frames, repeated_after=None, size=8, timings=None):
         def compose(first, last):
+            began = time.perf_counter()
             planes, previous = self.planes(masks(first, last), first, last, repeated_after)
             planes = [plane.cpu().numpy() for plane in planes]
             self.previous = previous
+            if timings is not None:
+                timings["composition"] = timings.get("composition", 0.0) + time.perf_counter() - began
             return planes
 
         batches = _batches(frames, size, self.device, compose)
@@ -557,7 +561,7 @@ class Composition:
 
 def render_frames(pixels, width, height, audio, rate, layout, style, band_h, dot, fps, gain, color,
                   glow, trail, vignette, fade_in, fade_out, stereo, gap, thickness, bar_count,
-                  device, frames, progress, *, on_mask=None):
+                  device, frames, progress, *, on_mask=None, timings=None):
     device = torch.device(device)
     duration = len(audio) / rate
     fades = _fade_factors(frames, fps, duration, fade_in, fade_out)
@@ -641,4 +645,4 @@ def render_frames(pixels, width, height, audio, rate, layout, style, band_h, dot
         # workspace separately by reducing the number of concurrent masks.
         reach = 2 * math.ceil(thickness / 2 + .5) + 2
         working = max(working, 2 * inner * reach**2 * 64)
-    return composition.batches(masks, frames, repeated_after, _batch_size(working, 8))
+    return composition.batches(masks, frames, repeated_after, _batch_size(working, 8), timings)
