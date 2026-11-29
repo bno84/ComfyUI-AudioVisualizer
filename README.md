@@ -150,7 +150,7 @@ skips spare widths under 4 pixels. The output video
 then has the fitted size, and the mock's caption shows it. Turn it off to keep
 the still's size; the bars are then centered with wider outer margins.
 
-Bars closer than 4 pixels apart look uneven in video. The mock then outlines
+Bars closer than 4 pixels apart look uneven in video. The mock then highlights
 `bar_count` and its tooltip names the largest clean bar count; renders log the
 same warning and add it to the report.
 

@@ -386,10 +386,7 @@ def clean_bar_limit(width, mirrored):
 
 
 def thin_bars_warning(width, count, mirrored):
-    spacing = torch_render.bar_layout(width, count, mirrored)[1]
-    side = " per mirrored half" if mirrored else ""
-    return (f"{count} bars leave {spacing} px per bar across {width} px{side}; bars this thin look uneven "
-            f"in yuv420p video. Use at most {clean_bar_limit(width, mirrored)} bars for clean bars.")
+    return f"{count} bars are too thin to render evenly. Use at most {clean_bar_limit(width, mirrored)}."
 
 
 def format_report(report):

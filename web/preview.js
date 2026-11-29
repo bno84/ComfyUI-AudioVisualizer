@@ -57,9 +57,7 @@ export function cleanBarLimit(width, mirrored) {
 export function thinBarsWarning(width, count, mirrored) {
   const layout = barLayout(width, count, mirrored);
   if (!layout || layout.spacing >= CLEAN_SPACING) return null;
-  const side = mirrored ? " per mirrored half" : "";
-  return `${count} bars leave ${layout.spacing} px per bar across ${width} px${side}; bars this thin look uneven `
-    + `in yuv420p video. Use at most ${cleanBarLimit(width, mirrored)} bars for clean bars.`;
+  return `${count} bars are too thin to render evenly. Use at most ${cleanBarLimit(width, mirrored)}.`;
 }
 
 // The band in image pixels, as render.py lays it out.
@@ -301,7 +299,8 @@ function draw(canvas, node, still) {
 
 // Outline bar_count and explain why in its tooltip; nothing is added to the
 // node, so its layout does not change. Vue nodes show the tooltip only.
-const WARNING_COLOR = "#e8a33d";
+const WARNING_COLOR = "#ff8a00";
+const WARNING_FILL = "rgba(255, 138, 0, 0.22)";
 
 function markBarCount(node, warning) {
   const widget = node.widgets?.find((w) => w.name === "bar_count");
@@ -320,9 +319,11 @@ export function drawBarCountOutline(node, ctx) {
   const margin = 15;
   ctx.save();
   ctx.strokeStyle = WARNING_COLOR;
+  ctx.fillStyle = WARNING_FILL;
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.roundRect(margin, y, node.size[0] - 2 * margin, height, height / 2);
+  ctx.fill();
   ctx.stroke();
   ctx.restore();
 }

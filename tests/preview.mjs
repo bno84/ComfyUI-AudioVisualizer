@@ -391,8 +391,7 @@ test('thin bars outline bar_count with the renderer warning as its tooltip', () 
   const node = { widgets, size: [300, 400], setDirtyCanvas() {} };
   const warning = barCountWarning(node, still);
   assert.equal(warning, thinBarsWarning(400, 128, true));
-  assert.equal(warning, '128 bars leave 2 px per bar across 400 px per mirrored half; bars this thin look uneven '
-    + 'in yuv420p video. Use at most 99 bars for clean bars.');
+  assert.equal(warning, '128 bars are too thin to render evenly. Use at most 99.');
   widgets[1].value = 99;
   assert.equal(barCountWarning(node, still), null);
   widgets[0].value = 'dots';
@@ -405,7 +404,7 @@ test('thin bars outline bar_count with the renderer warning as its tooltip', () 
     widgets[0].value = 'bars';
     const strokes = [];
     const ctx = { save() {}, restore() {}, beginPath() {}, stroke() { strokes.push(this.strokeStyle); },
-      roundRect(...args) { this.rect = args; } };
+      roundRect(...args) { this.rect = args; }, fill() { this.filled = this.fillStyle; } };
     const preview = Object.create(Preview.prototype);
     preview.node = { ...node, inputs: [{ name: 'image' }], getInputNode() { return { imgs: [{ ...still, complete: true, src: 's' }] }; },
       setSize() {}, computeSize() { return [300, 400]; } };
@@ -416,6 +415,7 @@ test('thin bars outline bar_count with the renderer warning as its tooltip', () 
     assert.equal(widgets[1].tooltip, warning);
     drawBarCountOutline(preview.node, ctx);
     assert.deepEqual(ctx.rect, [15, 40, 270, 20, 10]);
+    assert.match(ctx.filled, /^rgba\(255, 138, 0/);
     assert.equal(strokes.length, 1);
     widgets[1].value = 64;
     preview.update();
