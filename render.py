@@ -190,12 +190,14 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
         raise ValueError(f"unsupported frame rate {fps!r}: choose 30 or 60")
     if width <= 0 or height <= 0 or width % 2 or height % 2:
         raise ValueError(f"image is {width}x{height}: yuv420p needs a positive even width and height")
-    notes = []
+    notes, downscale = [], None
     if (optimize_size and style == "bars" and isinstance(bar_count, int) and 8 <= bar_count <= 256
             and isinstance(stereo_gap, int) and stereo_gap >= 0 and len(pixels) == width * height * 3):
         fitted = torch_render.fitted_size(width, height, bar_count, stereo_mirror, stereo_gap)
         if fitted:
+            resizing = time.perf_counter()
             pixels = torch_render.resize_still(pixels, width, height, *fitted)
+            downscale = time.perf_counter() - resizing
             notes.append(f"Still downscaled from {width}x{height} to {fitted[0]}x{fitted[1]} so the bars fill the band")
             width, height = fitted
     color = color.strip()
@@ -267,7 +269,7 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
                   audio_seconds=len(audio) / audio.rate, sample_rate=audio.rate, channels=channels,
                   cpus=_cpu_count(), cpu_quota=_cpu_quota(), cpu_model=_cpu_model(),
                   versions=f"torch {torch.__version__}, PyAV {av.__version__}, FFmpeg {av.ffmpeg_version_info}",
-                  fallbacks=[], notes=notes)
+                  fallbacks=[], notes=notes, downscale=downscale)
     measure_units = int(frames * MEASURE_SHARE / (1 - MEASURE_SHARE)) if style != "(none)" else 0
     total, shown = frames + measure_units, 0
 
@@ -330,7 +332,8 @@ def render(pixels, width, height, samples, sample_rate, channels, output, *, sty
                       encoder=encoder or VIDEO_ENCODERS[codec], encoder_settings=_encoder_settings(codec, encoder),
                       before=began - started, analysis=analysis, waiting=rendering[0] - analysis,
                       attempt=elapsed, cpu_time=time.process_time() - cpu_began,
-                      output_bytes=os.path.getsize(output), total=time.perf_counter() - started, **timings)
+                      output_bytes=os.path.getsize(output),
+                      total=time.perf_counter() - started + (downscale or 0), **timings)
         LOG.info("Audio Visualizer: %d frames at %dx%d rendered on %s, encoded with %s in %.1f s "
                  "(analysis %.1f s, waiting for frames %.1f s, video encoding %.1f s, CPU time %.1f s; %s)",
                  frames, width, height, device, report["encoder"], elapsed, analysis, report["waiting"],
@@ -401,6 +404,7 @@ def format_report(report):
     cpu = report.get("cpu_model") or "CPU"
     busy = report["cpu_time"] / attempt if attempt else 0
     steps = [
+        ("Still downscale for optimize_size", report.get("downscale") or 0),
         ("Checks and failed attempts before the final render", report["before"]),
         ("Spectrum analysis and level measurement", report["analysis"]),
         ("Waiting for rendered frames", report["waiting"]),
@@ -423,7 +427,11 @@ def format_report(report):
         "",
         f"Time: {total:.1f} s, {1000 * total / frames:.1f} ms per frame, {seconds / total:.1f}x realtime",
     ]
-    lines += [f"  {label}: {value:.1f} s" for label, value in steps if value >= .05 or label.startswith(("Spectrum", "Waiting", "Video"))]
+    if report.get("downscale") is not None:
+        # Usually milliseconds; show it whenever the still was resized.
+        lines.append(f"  {steps[0][0]}: {1000 * report['downscale']:.0f} ms")
+    lines += [f"  {label}: {value:.1f} s" for label, value in steps[1:]
+              if value >= .05 or label.startswith(("Spectrum", "Waiting", "Video"))]
     if other >= .05:
         lines.append(f"  Other (progress updates, bookkeeping): {other:.1f} s")
     note = "runs alongside encoding" if report["device"].startswith("cuda") else "included in waiting above"

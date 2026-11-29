@@ -446,6 +446,13 @@ class RenderTest(unittest.TestCase):
                 self.assertEqual((report["width"], report["height"]), size)
                 notes = [note for note in report["notes"] if "downscaled" in note]
                 self.assertEqual(len(notes), int(optimize))
+                text = R.format_report(report)
+                if optimize:
+                    self.assertGreater(report["downscale"], 0)
+                    self.assertRegex(text, r"\n  Still downscale for optimize_size: \d+ ms\n")
+                else:
+                    self.assertIsNone(report["downscale"])
+                    self.assertNotIn("Still downscale", text)
         report = {}
         self.render(width=640, height=360, data=tone(.2), optimize_size=True, style="dots", report=report)
         self.assertEqual((report["width"], report["height"]), (640, 360))
